@@ -72,7 +72,7 @@ data class LedgerUiState(
     val txFilter: TransactionFilter = TransactionFilter.ALL,
     val balanceVisible: Boolean = true,
     val selectedVaultId: String? = null,
-    val lastUpdatedTime: String = LocalTime.now().format(timeFmt),
+    val lastUpdatedTime: String = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")),
     val vaultBalances: Map<String, Long> = emptyMap(),
     val availableCash: Long = 0L,
     val totalOwe: Long = 0L,
