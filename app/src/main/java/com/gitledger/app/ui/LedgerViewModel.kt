@@ -36,12 +36,21 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 enum class AppTab {
     OVERVIEW,
     TRANSACTIONS,
     VAULTS,
+    SETTINGS
+}
+
+enum class TransactionFilter {
+    ALL,
+    INCOME,
+    EXPENSE,
     DEBTS
 }
 
@@ -58,7 +67,12 @@ data class LedgerUiState(
     val darkTheme: Boolean = true,
     val calendarMode: CalendarMode = CalendarMode.NET,
     val year: Int = LocalDate.now().year,
+    val selectedMonth: Int = LocalDate.now().monthValue,
     val selectedDay: Long = LocalDate.now().toEpochDay(),
+    val txFilter: TransactionFilter = TransactionFilter.ALL,
+    val balanceVisible: Boolean = true,
+    val selectedVaultId: String? = null,
+    val lastUpdatedTime: String = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")),
     val vaultBalances: Map<String, Long> = emptyMap(),
     val availableCash: Long = 0L,
     val totalOwe: Long = 0L,
@@ -183,6 +197,7 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
                 debtSummaries = computed.debtSummaries,
                 paymentsByDebt = computed.paymentsByDebt,
                 calendarWeeks = computed.calendarWeeks,
+                lastUpdatedTime = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")),
                 message = message ?: latest.message
             )
         }
@@ -231,6 +246,34 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
     }
 
     fun selectTab(tab: AppTab) = _state.update { it.copy(activeTab = tab) }
+    fun selectTxFilter(filter: TransactionFilter) = _state.update { it.copy(txFilter = filter) }
+    fun openDebts() = _state.update { it.copy(activeTab = AppTab.TRANSACTIONS, txFilter = TransactionFilter.DEBTS) }
+    fun toggleBalanceVisibility() = _state.update { it.copy(balanceVisible = !it.balanceVisible) }
+    fun cycleActiveVault() {
+        _state.update { cur ->
+            val active = cur.snapshot.vaults.filter { !it.archived }
+            if (active.isEmpty()) return@update cur.copy(selectedVaultId = null)
+            val idx = active.indexOfFirst { it.id == cur.selectedVaultId }
+            val next = when {
+                cur.selectedVaultId == null -> active.first().id
+                idx >= active.lastIndex -> null
+                else -> active[idx + 1].id
+            }
+            cur.copy(selectedVaultId = next)
+        }
+    }
+    fun shiftMonth(delta: Int) {
+        val cur = _state.value
+        val shifted = LocalDate.of(cur.year.coerceIn(2000, 2100), cur.selectedMonth.coerceIn(1, 12), 1)
+            .plusMonths(delta.toLong())
+        val nextYear = shifted.year.coerceIn(2000, 2100)
+        val nextMonth = shifted.monthValue
+        val nextDay = shifted.toEpochDay()
+        _state.update { it.copy(year = nextYear, selectedMonth = nextMonth, selectedDay = nextDay) }
+        if (nextYear != cur.year) {
+            viewModelScope.launch { writeMutex.withLock { applyDerivedLocked(year = nextYear) } }
+        }
+    }
     fun toggleTheme() = _state.update { it.copy(darkTheme = !it.darkTheme) }
 
     fun selectMode(mode: CalendarMode) {
@@ -244,7 +287,10 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
         viewModelScope.launch { writeMutex.withLock { applyDerivedLocked(year = clamped) } }
     }
 
-    fun selectDay(epochDay: Long) = _state.update { it.copy(selectedDay = epochDay) }
+    fun selectDay(epochDay: Long) {
+        val date = LocalDate.ofEpochDay(epochDay)
+        _state.update { it.copy(selectedDay = epochDay, year = date.year, selectedMonth = date.monthValue) }
+    }
     fun clearMessage() = _state.update { it.copy(message = null) }
     fun reportError(text: String) = _state.update { it.copy(message = text) }
 

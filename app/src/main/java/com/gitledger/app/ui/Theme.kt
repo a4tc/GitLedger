@@ -1,104 +1,129 @@
 package com.gitledger.app.ui
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 
 data class GitHubPalette(
     val isDark: Boolean,
     val bgCanvas: Color,
     val bgSurface: Color,
     val bgSubtle: Color,
+    val railBg: Color,
     val glassSurface: Color,
     val glassElevated: Color,
     val glassBorder: Color,
+    val hairline: Color,
     val border: Color,
     val textPrimary: Color,
+    val textSecondary: Color,
     val textMuted: Color,
+    val textDim: Color,
     val accentBlue: Color,
     val success: Color,
     val successStrong: Color,
     val danger: Color,
     val warning: Color,
-    val glowPrimary: Color,
-    val glowSecondary: Color,
-    val cellEmpty: Color,
-    val cellBorder: Color,
-    val pos1: Color,
-    val pos2: Color,
-    val pos3: Color,
-    val pos4: Color,
-    val neg1: Color,
-    val neg2: Color,
-    val neg3: Color,
-    val neg4: Color
+    val focus: Color,
+    val dotEmpty: Color,
+    val dotActive: Color,
+    val dotDebt: Color
 )
 
 val GitHubDarkPalette = GitHubPalette(
     isDark = true,
     bgCanvas = Color(0xFF000000),
-    bgSurface = Color(0xFF161616),
-    bgSubtle = Color(0xFF1E1E1E),
-    glassSurface = Color(0xFF161616),
-    glassElevated = Color(0xFF1C1C1C),
-    glassBorder = Color(0x26FFFFFF),
-    border = Color(0x1FFFFFFF),
-    textPrimary = Color(0xFFF5F7FA),
-    textMuted = Color(0xFF8E95A2),
-    accentBlue = Color(0xFFFFFFFF),
-    success = Color(0xFF39D353),
-    successStrong = Color(0xFF238636),
-    danger = Color(0xFFFF5C5C),
+    bgSurface = Color(0xFF0A0A0A),
+    bgSubtle = Color(0xFF141414),
+    railBg = Color(0xFF000000),
+    glassSurface = Color(0xFF0E0E0E),
+    glassElevated = Color(0xFF121212),
+    glassBorder = Color(0xFF242424),
+    hairline = Color(0xFF1E1E1E),
+    border = Color(0xFF262626),
+    textPrimary = Color(0xFFF4F4F4),
+    textSecondary = Color(0xFFB3B3B3),
+    textMuted = Color(0xFF787878),
+    textDim = Color(0xFF4D4D4D),
+    accentBlue = Color(0xFFE5E5E5),
+    success = Color(0xFF4ADE80),
+    successStrong = Color(0xFF22C55E),
+    danger = Color(0xFFF06A6A),
     warning = Color(0xFFE3B341),
-    glowPrimary = Color(0x00000000),
-    glowSecondary = Color(0x00000000),
-    cellEmpty = Color(0xFF111318),
-    cellBorder = Color(0x1AFFFFFF),
-    pos1 = Color(0xFF0E4429),
-    pos2 = Color(0xFF006D32),
-    pos3 = Color(0xFF26A641),
-    pos4 = Color(0xFF39D353),
-    neg1 = Color(0xFF490202),
-    neg2 = Color(0xFF6E0E0E),
-    neg3 = Color(0xFFB62324),
-    neg4 = Color(0xFFF85149)
+    focus = Color(0xFFFFFFFF),
+    dotEmpty = Color(0xFF454545),
+    dotActive = Color(0xFFF0F0F0),
+    dotDebt = Color(0xFFF06A6A)
 )
 
 val GitHubLightPalette = GitHubPalette(
     isDark = false,
-    bgCanvas = Color(0xFFF6F8FA),
+    bgCanvas = Color(0xFFFAFAFA),
     bgSurface = Color(0xFFFFFFFF),
-    bgSubtle = Color(0xFFEFF1F3),
-    glassSurface = Color(0xCCFFFFFF),
-    glassElevated = Color(0xEBFFFFFF),
-    glassBorder = Color(0x241B1F23),
-    border = Color(0xFFD0D7DE),
-    textPrimary = Color(0xFF1F2328),
-    textMuted = Color(0xFF656D76),
-    accentBlue = Color(0xFF0969DA),
-    success = Color(0xFF116329),
-    successStrong = Color(0xFF1F883D),
-    danger = Color(0xFFA40E26),
-    warning = Color(0xFF7D4E00),
-    glowPrimary = Color(0x1A40C463),
-    glowSecondary = Color(0x140969DA),
-    cellEmpty = Color(0xFFEBEDF0),
-    cellBorder = Color(0x0F1B1F23),
-    pos1 = Color(0xFF9BE9A8),
-    pos2 = Color(0xFF40C463),
-    pos3 = Color(0xFF30A14E),
-    pos4 = Color(0xFF216E39),
-    neg1 = Color(0xFFFFCECB),
-    neg2 = Color(0xFFFF8182),
-    neg3 = Color(0xFFCF222E),
-    neg4 = Color(0xFF82071E)
+    bgSubtle = Color(0xFFF1F1F1),
+    railBg = Color(0xFFF4F4F4),
+    glassSurface = Color(0xFFFFFFFF),
+    glassElevated = Color(0xFFFFFFFF),
+    glassBorder = Color(0xFFE2E2E2),
+    hairline = Color(0xFFE5E5E5),
+    border = Color(0xFFD4D4D4),
+    textPrimary = Color(0xFF0F0F0F),
+    textSecondary = Color(0xFF4A4A4A),
+    textMuted = Color(0xFF6E6E6E),
+    textDim = Color(0xFF9E9E9E),
+    accentBlue = Color(0xFF171717),
+    success = Color(0xFF15803D),
+    successStrong = Color(0xFF16A34A),
+    danger = Color(0xFFDC2626),
+    warning = Color(0xFFB45309),
+    focus = Color(0xFF0F0F0F),
+    dotEmpty = Color(0xFFCCCCCC),
+    dotActive = Color(0xFF171717),
+    dotDebt = Color(0xFFDC2626)
 )
 
 val LocalGitHubPalette = staticCompositionLocalOf { GitHubDarkPalette }
+
+private val LedgerTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Light,
+        fontSize = 40.sp,
+        letterSpacing = (-1.2).sp,
+        fontFeatureSettings = "tnum"
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 15.sp,
+        letterSpacing = (-0.1).sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 11.sp,
+        letterSpacing = 0.8.sp
+    )
+)
 
 @Composable
 fun GitLedgerTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
@@ -108,21 +133,21 @@ fun GitLedgerTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
             background = palette.bgCanvas,
             surface = palette.bgSurface,
             surfaceVariant = palette.bgSubtle,
-            primary = palette.successStrong,
+            primary = palette.focus,
             secondary = palette.success,
             error = palette.danger,
             onBackground = palette.textPrimary,
             onSurface = palette.textPrimary,
             onSurfaceVariant = palette.textMuted,
-            onPrimary = Color.White,
-            outline = palette.glassBorder
+            onPrimary = Color.Black,
+            outline = palette.hairline
         )
     } else {
         lightColorScheme(
             background = palette.bgCanvas,
             surface = palette.bgSurface,
             surfaceVariant = palette.bgSubtle,
-            primary = palette.successStrong,
+            primary = palette.focus,
             secondary = palette.success,
             error = palette.danger,
             onBackground = palette.textPrimary,
@@ -133,6 +158,10 @@ fun GitLedgerTheme(darkTheme: Boolean, content: @Composable () -> Unit) {
         )
     }
     CompositionLocalProvider(LocalGitHubPalette provides palette) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = LedgerTypography,
+            content = content
+        )
     }
 }
