@@ -1,8 +1,16 @@
 package com.gitledger.app.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -68,6 +76,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -271,7 +280,16 @@ fun GitLedgerApp(
                     .navigationBarsPadding()
             ) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    when (state.activeTab) {
+                    AnimatedContent(
+                        targetState = state.activeTab,
+                        transitionSpec = {
+                            (fadeIn(tween(190, easing = FastOutSlowInEasing)) +
+                                slideInVertically(tween(210, easing = FastOutSlowInEasing)) { it / 28 }) togetherWith
+                                fadeOut(tween(110, easing = FastOutSlowInEasing))
+                        },
+                        label = "mainTabContent"
+                    ) { currentTab ->
+                    when (currentTab) {
                         AppTab.OVERVIEW -> OverviewScreen(
                             state = state,
                             vm = vm,
@@ -307,6 +325,7 @@ fun GitLedgerApp(
                             onRequestDemo = { showConfirmDemo = true },
                             onOpenDebts = vm::openDebts
                         )
+                    }
                     }
                     SnackbarHost(
                         hostState = snackbar,
@@ -555,13 +574,19 @@ private fun LeftRail(
                     .clickable(onClick = onCycleVault),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = badgeText,
-                    color = p.textPrimary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 0.4.sp
-                )
+                AnimatedContent(
+                    targetState = badgeText,
+                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                    label = "railBadge"
+                ) { text ->
+                    Text(
+                        text = text,
+                        color = p.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.4.sp
+                    )
+                }
             }
 
             Box(
@@ -570,14 +595,20 @@ private fun LeftRail(
                     .clickable(onClick = onCycleVault),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = rotatedLabel,
-                    color = p.textMuted,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    modifier = Modifier.rotate(-90f)
-                )
+                AnimatedContent(
+                    targetState = rotatedLabel,
+                    transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                    label = "railVaultLabel"
+                ) { label ->
+                    Text(
+                        text = label,
+                        color = p.textMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        modifier = Modifier.rotate(-90f)
+                    )
+                }
             }
 
             Box {
@@ -643,6 +674,19 @@ private fun BottomTabBar(activeTab: AppTab, onSelectTab: (AppTab) -> Unit) {
     ) {
         items.forEach { (tab, label) ->
             val selected = tab == activeTab
+            val indicatorScale by animateFloatAsState(
+                targetValue = if (selected) 1f else 0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "bottomTabScale"
+            )
+            val textColor by animateColorAsState(
+                targetValue = if (selected) p.textPrimary else p.textMuted,
+                animationSpec = tween(160, easing = FastOutSlowInEasing),
+                label = "bottomTabColor"
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -653,7 +697,7 @@ private fun BottomTabBar(activeTab: AppTab, onSelectTab: (AppTab) -> Unit) {
             ) {
                 Text(
                     text = label,
-                    color = if (selected) p.textPrimary else p.textMuted,
+                    color = textColor,
                     fontSize = 12.sp,
                     fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
                     maxLines = 1
@@ -661,9 +705,13 @@ private fun BottomTabBar(activeTab: AppTab, onSelectTab: (AppTab) -> Unit) {
                 Spacer(Modifier.height(6.dp))
                 Box(
                     modifier = Modifier
-                        .width(if (selected) 56.dp else 0.dp)
+                        .width(56.dp)
                         .height(1.5.dp)
-                        .background(if (selected) p.focus else Color.Transparent)
+                        .graphicsLayer {
+                            scaleX = indicatorScale
+                            alpha = indicatorScale
+                        }
+                        .background(p.focus)
                 )
             }
         }
@@ -688,6 +736,18 @@ private fun OverviewScreen(
     val today = remember { LocalDate.now().toEpochDay() }
     var feedScope by remember { mutableStateOf(FeedScope.ALL) }
     var heroMenuOpen by remember { mutableStateOf(false) }
+    var heroEntered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { heroEntered = true }
+    val heroAlpha by animateFloatAsState(
+        targetValue = if (heroEntered) 1f else 0f,
+        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        label = "heroBalanceAlpha"
+    )
+    val heroOffsetY by animateFloatAsState(
+        targetValue = if (heroEntered) 0f else 42f,
+        animationSpec = tween(durationMillis = 480, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)),
+        label = "heroBalanceOffsetY"
+    )
 
     val vaultNames = remember(state.snapshot.vaults) {
         state.snapshot.vaults.associate { it.id to it.name }
@@ -761,8 +821,12 @@ private fun OverviewScreen(
         (txRows + debtRows).sortedByDescending { it.sortDay }
     }
 
-    val totalCommits = baseTxs.size + state.debtSummaries.count { !it.isSettled }
-    val selectedNote = state.snapshot.notes.find { it.dateEpochDay == state.selectedDay }?.content ?: ""
+    val totalCommits = remember(baseTxs, state.debtSummaries) {
+        baseTxs.size + state.debtSummaries.count { !it.isSettled }
+    }
+    val selectedNote = remember(state.snapshot.notes, state.selectedDay) {
+        state.snapshot.notes.find { it.dateEpochDay == state.selectedDay }?.content ?: ""
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -854,8 +918,12 @@ private fun OverviewScreen(
 
             AnimatedContent(
                 targetState = Pair(heroCash, state.balanceVisible),
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "heroBalance"
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                label = "heroBalance",
+                modifier = Modifier.graphicsLayer {
+                    alpha = heroAlpha
+                    translationY = heroOffsetY
+                }
             ) { (cash, visible) ->
                 Row(
                     verticalAlignment = Alignment.Bottom,
@@ -932,7 +1000,7 @@ private fun OverviewScreen(
         }
 
         item {
-            val (pct, commits, positive) = weeklyStats
+            val (pct, commits, _) = weeklyStats
             val arrow = if (pct > 0.0) "↗" else if (pct < 0.0) "↘" else "→"
             val pctText = String.format(java.util.Locale("id", "ID"), "%+.1f%%", pct)
             val trendColor = when {
@@ -1079,7 +1147,8 @@ private fun OverviewScreen(
                 }
             }
         } else {
-            items(entries, key = { it.key }) { entry ->
+            items(entries, key = { it.key }, contentType = { if (it is FeedEntry.Tx) "tx" else "debt" }) { entry ->
+                Column(modifier = Modifier.animateItem(fadeInSpec = tween(180), fadeOutSpec = tween(120))) {
                 when (entry) {
                     is FeedEntry.Tx -> {
                         val tx = entry.tx
@@ -1096,6 +1165,7 @@ private fun OverviewScreen(
                             TransactionKind.TRANSFER -> Formatters.rupiahSpaced(tx.amount)
                         }
                         LedgerFeedRow(
+                            p = p,
                             title = title,
                             meta = sub,
                             amount = amountText,
@@ -1124,6 +1194,7 @@ private fun OverviewScreen(
                             Formatters.rupiahSpaced(sum.remaining, showSign = true)
                         }
                         LedgerFeedRow(
+                            p = p,
                             title = title,
                             meta = meta,
                             amount = amountText,
@@ -1135,6 +1206,7 @@ private fun OverviewScreen(
                     }
                 }
                 HorizontalDivider(thickness = 0.75.dp, color = p.hairline)
+                }
             }
         }
 
@@ -1154,6 +1226,7 @@ private fun OverviewScreen(
 
 @Composable
 private fun LedgerFeedRow(
+    p: GitHubPalette,
     title: String,
     meta: String,
     amount: String,
@@ -1162,7 +1235,6 @@ private fun LedgerFeedRow(
     tag: String?,
     onClick: () -> Unit
 ) {
-    val p = LocalGitHubPalette.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1273,6 +1345,19 @@ private fun TransactionsScreen(
             )
             filters.forEach { (filter, label) ->
                 val selected = state.txFilter == filter
+                val barScale by animateFloatAsState(
+                    targetValue = if (selected) 1f else 0f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "subTabScale"
+                )
+                val labelColor by animateColorAsState(
+                    targetValue = if (selected) p.textPrimary else p.textMuted,
+                    animationSpec = tween(150, easing = FastOutSlowInEasing),
+                    label = "subTabColor"
+                )
                 Column(
                     modifier = Modifier
                         .clickable { vm.selectTxFilter(filter) }
@@ -1281,16 +1366,20 @@ private fun TransactionsScreen(
                 ) {
                     Text(
                         text = label,
-                        color = if (selected) p.textPrimary else p.textMuted,
+                        color = labelColor,
                         fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
                     )
                     Spacer(Modifier.height(5.dp))
                     Box(
                         modifier = Modifier
-                            .width(if (selected) 28.dp else 0.dp)
+                            .width(28.dp)
                             .height(1.5.dp)
-                            .background(if (selected) p.focus else Color.Transparent)
+                            .graphicsLayer {
+                                scaleX = barScale
+                                alpha = barScale
+                            }
+                            .background(p.focus)
                     )
                 }
             }
@@ -1310,7 +1399,7 @@ private fun TransactionsScreen(
                         )
                     }
                 } else {
-                    items(state.debtSummaries, key = { it.debt.id }) { sum ->
+                    items(state.debtSummaries, key = { it.debt.id }, contentType = { "debt" }) { sum ->
                         val isOwe = sum.debt.direction == DebtDirection.OWE
                         val status = when {
                             sum.isSettled -> "LUNAS"
@@ -1428,7 +1517,7 @@ private fun TransactionsScreen(
                         )
                     }
                 } else {
-                    items(filtered, key = { it.id }) { tx ->
+                    items(filtered, key = { it.id }, contentType = { "tx" }) { tx ->
                         val vaultLabel = if (tx.kind == TransactionKind.TRANSFER) {
                             "${vaultNames[tx.vaultId] ?: "-"} → ${vaultNames[tx.targetVaultId] ?: "-"}"
                         } else {
@@ -1445,6 +1534,7 @@ private fun TransactionsScreen(
                         ) {
                             Box(modifier = Modifier.weight(1f)) {
                                 LedgerFeedRow(
+                                    p = p,
                                     title = tx.note.ifBlank { tx.category },
                                     meta = "${tx.category} · $vaultLabel · ${Formatters.relativeDay(tx.dateEpochDay, today)}",
                                     amount = amountText,
@@ -1520,7 +1610,7 @@ private fun VaultsScreen(
                 )
             }
         } else {
-            items(state.snapshot.vaults, key = { it.id }) { v ->
+            items(state.snapshot.vaults, key = { it.id }, contentType = { "vault" }) { v ->
                 val bal = state.vaultBalances[v.id] ?: 0L
                 val kindLabel = when (v.kind) {
                     VaultKind.BANK -> "BANK"

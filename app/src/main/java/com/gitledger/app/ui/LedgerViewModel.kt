@@ -72,7 +72,7 @@ data class LedgerUiState(
     val txFilter: TransactionFilter = TransactionFilter.ALL,
     val balanceVisible: Boolean = true,
     val selectedVaultId: String? = null,
-    val lastUpdatedTime: String = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")),
+    val lastUpdatedTime: String = LocalTime.now().format(timeFmt),
     val vaultBalances: Map<String, Long> = emptyMap(),
     val availableCash: Long = 0L,
     val totalOwe: Long = 0L,
@@ -197,7 +197,7 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
                 debtSummaries = computed.debtSummaries,
                 paymentsByDebt = computed.paymentsByDebt,
                 calendarWeeks = computed.calendarWeeks,
-                lastUpdatedTime = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm")),
+                lastUpdatedTime = LocalTime.now().format(timeFmt),
                 message = message ?: latest.message
             )
         }
@@ -288,6 +288,7 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
     }
 
     fun selectDay(epochDay: Long) {
+        if (_state.value.selectedDay == epochDay) return
         val date = LocalDate.ofEpochDay(epochDay)
         _state.update { it.copy(selectedDay = epochDay, year = date.year, selectedMonth = date.monthValue) }
     }
@@ -552,6 +553,7 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
 
     companion object {
         private const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
+        private val timeFmt: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
     }
 }
 

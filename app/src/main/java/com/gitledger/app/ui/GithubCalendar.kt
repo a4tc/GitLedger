@@ -1,9 +1,16 @@
 package com.gitledger.app.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +18,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,12 +32,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -42,6 +50,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gitledger.app.domain.DebtSummary
@@ -50,12 +59,7 @@ import com.gitledger.app.domain.Transaction
 import com.gitledger.app.domain.TransactionKind
 import java.time.LocalDate
 import java.time.YearMonth
-
-private enum class TimelineDotKind {
-    EMPTY,
-    ACTIVITY,
-    DEBT
-}
+import kotlin.math.roundToInt
 
 @Composable
 fun MonthTimelineStrip(
@@ -72,42 +76,77 @@ fun MonthTimelineStrip(
     val p = LocalGitHubPalette.current
     val ym = remember(year, month) { YearMonth.of(year.coerceIn(2000, 2100), month.coerceIn(1, 12)) }
     val daysInMonth = ym.lengthOfMonth()
-    val startEpoch = ym.atDay(1).toEpochDay()
-    val endEpoch = ym.atEndOfMonth().toEpochDay()
+    val startEpoch = remember(ym) { ym.atDay(1).toEpochDay() }
+    val endEpoch = remember(ym) { ym.atEndOfMonth().toEpochDay() }
 
-    val txByDay = remember(transactions, startEpoch, endEpoch) {
-        transactions.filter { it.dateEpochDay in startEpoch..endEpoch }.groupBy { it.dateEpochDay }
-    }
-    val debtDays = remember(debtSummaries, startEpoch, endEpoch) {
-        buildSet {
-            debtSummaries.forEach { s ->
-                if (!s.isSettled) {
-                    if (s.debt.createdEpochDay in startEpoch..endEpoch) add(s.debt.createdEpochDay)
-                    s.debt.dueEpochDay?.let { due -> if (due in startEpoch..endEpoch) add(due) }
-                }
+    val txStats = remember(transactions, startEpoch, endEpoch) {
+        val counts = HashMap<Long, Int>()
+        var incomes = 0
+        for (tx in transactions) {
+            if (tx.dateEpochDay in startEpoch..endEpoch) {
+                counts[tx.dateEpochDay] = (counts[tx.dateEpochDay] ?: 0) + 1
+                if (tx.kind == TransactionKind.INCOME) incomes++
             }
         }
+        Pair(counts, incomes)
     }
+    val txCountByDay = txStats.first
+    val incomeCount = txStats.second
 
-    val incomeCount = remember(txByDay) {
-        txByDay.values.flatten().count { it.kind == TransactionKind.INCOME }
+    val debtStats = remember(debtSummaries, startEpoch, endEpoch) {
+        val days = HashSet<Long>()
+        var active = 0
+        for (s in debtSummaries) {
+            if (!s.isSettled) {
+                active++
+                if (s.debt.createdEpochDay in startEpoch..endEpoch) days.add(s.debt.createdEpochDay)
+                s.debt.dueEpochDay?.let { due -> if (due in startEpoch..endEpoch) days.add(due) }
+            }
+        }
+        Pair(days, active)
     }
-    val activeDebtCount = remember(debtSummaries) {
-        debtSummaries.count { !it.isSettled }
-    }
+    val debtDays = debtStats.first
+    val activeDebtCount = debtStats.second
 
     val scrollState = rememberScrollState()
     val cellWidth = 22.dp
+    val ringSize = 18.dp
     val density = LocalDensity.current
     val cellWidthPx = with(density) { cellWidth.toPx() }
+    val ringSizePx = with(density) { ringSize.toPx() }
+    val monthTotalWidth = cellWidth * daysInMonth
 
-    LaunchedEffect(year, month, selectedDay) {
+    val dayMeta = remember(ym) {
+        List(daysInMonth) { idx ->
+            val date = ym.atDay(idx + 1)
+            Triple(idx + 1, date.toEpochDay(), Formatters.weekdayInitialId(date.dayOfWeek))
+        }
+    }
+
+    val selectedIndex = (selectedDay - startEpoch).toInt()
+    val selectionInMonth = selectedIndex in 0 until daysInMonth
+    val targetRingX = if (selectionInMonth) {
+        selectedIndex * cellWidthPx + (cellWidthPx - ringSizePx) / 2f
+    } else {
+        0f
+    }
+    val animatedRingX by animateFloatAsState(
+        targetValue = targetRingX,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "timelineRingX"
+    )
+    val selectedHasDebt = selectionInMonth && selectedDay in debtDays
+
+    LaunchedEffect(year, month) {
         val selectedDate = LocalDate.ofEpochDay(selectedDay)
         if (selectedDate.year == ym.year && selectedDate.monthValue == ym.monthValue) {
             val target = ((selectedDate.dayOfMonth - 8).coerceAtLeast(0) * cellWidthPx).toInt()
-            scrollState.scrollTo(target)
+            scrollState.animateScrollTo(target, tween(durationMillis = 260, easing = FastOutSlowInEasing))
         } else {
-            scrollState.scrollTo(0)
+            scrollState.animateScrollTo(0, tween(durationMillis = 220, easing = FastOutSlowInEasing))
         }
     }
 
@@ -157,12 +196,14 @@ fun MonthTimelineStrip(
                 }
             }
 
-            val meta = buildAnnotatedString {
-                withStyle(SpanStyle(color = p.textMuted)) {
-                    append("$daysInMonth hari · $incomeCount pemasukan · ")
-                }
-                withStyle(SpanStyle(color = if (activeDebtCount > 0) p.danger else p.textMuted)) {
-                    append("$activeDebtCount utang")
+            val meta = remember(daysInMonth, incomeCount, activeDebtCount, p.textMuted, p.danger) {
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = p.textMuted)) {
+                        append("$daysInMonth hari · $incomeCount pemasukan · ")
+                    }
+                    withStyle(SpanStyle(color = if (activeDebtCount > 0) p.danger else p.textMuted)) {
+                        append("$activeDebtCount utang")
+                    }
                 }
             }
             Text(
@@ -186,154 +227,141 @@ fun MonthTimelineStrip(
                 .fillMaxWidth()
                 .horizontalScroll(scrollState)
         ) {
-            Row(verticalAlignment = Alignment.Top) {
-                for (day in 1..daysInMonth) {
-                    val date = ym.atDay(day)
-                    val epoch = date.toEpochDay()
-                    val isSelected = epoch == selectedDay
-                    val hasDebt = epoch in debtDays
-                    val hasTx = txByDay.containsKey(epoch)
-                    val dotKind = when {
-                        hasDebt -> TimelineDotKind.DEBT
-                        hasTx -> TimelineDotKind.ACTIVITY
-                        else -> TimelineDotKind.EMPTY
-                    }
-                    val showDayNumber = day == 1 || day % 5 == 0 || day == daysInMonth || isSelected
-                    val isFirst = day == 1
-                    val isLast = day == daysInMonth
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .width(cellWidth)
-                            .semantics {
-                                val txCount = txByDay[epoch]?.size ?: 0
-                                contentDescription = "${Formatters.fullDate(epoch)}, $txCount transaksi" +
-                                    if (hasDebt) ", ada utang" else ""
-                            }
-                            .selectable(selected = isSelected, role = Role.Button) {
-                                onSelectDay(epoch)
-                            }
-                    ) {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(22.dp)
-                        ) {
-                            val cy = size.height / 2f
-                            val cx = size.width / 2f
-                            if (!isFirst) {
-                                drawLine(
-                                    color = p.hairline,
-                                    start = Offset(0f, cy),
-                                    end = Offset(cx, cy),
-                                    strokeWidth = 1.dp.toPx()
-                                )
-                            }
-                            if (!isLast) {
-                                drawLine(
-                                    color = p.hairline,
-                                    start = Offset(cx, cy),
-                                    end = Offset(size.width, cy),
-                                    strokeWidth = 1.dp.toPx()
-                                )
-                            }
-
-                            val dotRadius = 3.2.dp.toPx()
+            Column(modifier = Modifier.width(monthTotalWidth)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(22.dp)
+                ) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val cy = size.height / 2f
+                        val half = cellWidthPx / 2f
+                        val endX = size.width - half
+                        if (endX > half) {
+                            drawLine(
+                                color = p.hairline,
+                                start = Offset(half, cy),
+                                end = Offset(endX, cy),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
+                        val dotRadius = 3.2.dp.toPx()
+                        val maskRadius = dotRadius + 1.4.dp.toPx()
+                        val strokeWidth = 1.dp.toPx()
+                        for (i in 0 until daysInMonth) {
+                            val epoch = dayMeta[i].second
+                            val cx = half + i * cellWidthPx
+                            val hasDebt = epoch in debtDays
+                            val hasTx = txCountByDay.containsKey(epoch)
+                            drawCircle(color = p.bgCanvas, radius = maskRadius, center = Offset(cx, cy))
                             when {
-                                isSelected -> {
-                                    drawCircle(
-                                        color = p.bgCanvas,
-                                        radius = 9.dp.toPx(),
-                                        center = Offset(cx, cy)
-                                    )
-                                    drawCircle(
-                                        color = p.focus,
-                                        radius = 8.dp.toPx(),
-                                        center = Offset(cx, cy),
-                                        style = Stroke(width = 1.25.dp.toPx())
-                                    )
-                                    drawCircle(
-                                        color = if (hasDebt) p.dotDebt else p.focus,
-                                        radius = 3.dp.toPx(),
-                                        center = Offset(cx, cy)
-                                    )
-                                }
-                                dotKind == TimelineDotKind.DEBT -> {
-                                    drawCircle(
-                                        color = p.bgCanvas,
-                                        radius = dotRadius + 1.5.dp.toPx(),
-                                        center = Offset(cx, cy)
-                                    )
-                                    drawCircle(
-                                        color = p.dotDebt,
-                                        radius = dotRadius,
-                                        center = Offset(cx, cy)
-                                    )
-                                }
-                                dotKind == TimelineDotKind.ACTIVITY -> {
-                                    drawCircle(
-                                        color = p.bgCanvas,
-                                        radius = dotRadius + 1.5.dp.toPx(),
-                                        center = Offset(cx, cy)
-                                    )
-                                    drawCircle(
-                                        color = p.dotActive,
-                                        radius = dotRadius,
-                                        center = Offset(cx, cy)
-                                    )
-                                }
-                                else -> {
-                                    drawCircle(
-                                        color = p.bgCanvas,
-                                        radius = dotRadius + 0.5.dp.toPx(),
-                                        center = Offset(cx, cy)
-                                    )
-                                    drawCircle(
-                                        color = p.dotEmpty,
-                                        radius = dotRadius,
-                                        center = Offset(cx, cy),
-                                        style = Stroke(width = 1.dp.toPx())
-                                    )
-                                }
+                                hasDebt -> drawCircle(color = p.dotDebt, radius = dotRadius, center = Offset(cx, cy))
+                                hasTx -> drawCircle(color = p.dotActive, radius = dotRadius, center = Offset(cx, cy))
+                                else -> drawCircle(
+                                    color = p.dotEmpty,
+                                    radius = dotRadius,
+                                    center = Offset(cx, cy),
+                                    style = Stroke(width = strokeWidth)
+                                )
                             }
                         }
+                    }
 
-                        Spacer(Modifier.height(6.dp))
-
+                    if (selectionInMonth) {
                         Box(
-                            modifier = Modifier.height(16.dp),
-                            contentAlignment = Alignment.Center
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .offset { IntOffset(animatedRingX.roundToInt(), 0) }
+                                .size(ringSize)
+                                .clip(CircleShape)
+                                .background(p.bgCanvas)
+                                .border(1.25.dp, p.focus, CircleShape)
                         ) {
-                            if (showDayNumber) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(
-                                        text = day.toString(),
-                                        color = if (isSelected) p.textPrimary else p.textMuted,
-                                        fontSize = 10.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                        style = TextStyle(fontFeatureSettings = "tnum")
-                                    )
-                                    if (isSelected) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(12.dp)
-                                                .height(1.dp)
-                                                .background(p.focus)
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (selectedHasDebt) p.dotDebt else p.focus)
+                            )
+                        }
+                    }
+
+                    Row(modifier = Modifier.matchParentSize()) {
+                        dayMeta.forEach { (_, epoch, _) ->
+                            val isSelected = epoch == selectedDay
+                            val hasDebt = epoch in debtDays
+                            val tapSource = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .width(cellWidth)
+                                    .height(22.dp)
+                                    .semantics {
+                                        val count = txCountByDay[epoch] ?: 0
+                                        contentDescription = "${Formatters.fullDate(epoch)}, $count transaksi" +
+                                            if (hasDebt) ", ada utang" else ""
+                                    }
+                                    .selectable(
+                                        selected = isSelected,
+                                        interactionSource = tapSource,
+                                        indication = null,
+                                        role = Role.Button
+                                    ) {
+                                        onSelectDay(epoch)
+                                    }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    dayMeta.forEach { (day, epoch, dow) ->
+                        val isSelected = epoch == selectedDay
+                        val showDayNumber = day == 1 || day % 5 == 0 || day == daysInMonth || isSelected
+                        val tapSource = remember { MutableInteractionSource() }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(cellWidth)
+                                .clickable(
+                                    interactionSource = tapSource,
+                                    indication = null
+                                ) { onSelectDay(epoch) }
+                        ) {
+                            Box(
+                                modifier = Modifier.height(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (showDayNumber) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(
+                                            text = day.toString(),
+                                            color = if (isSelected) p.textPrimary else p.textMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            style = TextStyle(fontFeatureSettings = "tnum")
                                         )
+                                        if (isSelected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(12.dp)
+                                                    .height(1.dp)
+                                                    .background(p.focus)
+                                            )
+                                        }
                                     }
                                 }
                             }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = dow,
+                                color = if (isSelected) p.textSecondary else p.textDim,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
                         }
-
-                        Spacer(Modifier.height(4.dp))
-
-                        Text(
-                            text = Formatters.weekdayInitialId(date.dayOfWeek),
-                            color = if (isSelected) p.textSecondary else p.textDim,
-                            fontSize = 9.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
                     }
                 }
             }

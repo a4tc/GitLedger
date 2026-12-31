@@ -13,10 +13,19 @@ object Formatters {
     private val fullDateFmt = DateTimeFormatter.ofPattern("d MMM yyyy", idLocale)
     private val shortDateFmt = DateTimeFormatter.ofPattern("d MMM", idLocale)
     private val monthYearFmt = DateTimeFormatter.ofPattern("MMMM yyyy", idLocale)
+    private val numberFmt = ThreadLocal.withInitial { NumberFormat.getNumberInstance(idLocale) }
+
+    private fun absNumber(amount: Long): String {
+        val nf = numberFmt.get() ?: NumberFormat.getNumberInstance(idLocale)
+        return if (amount == Long.MIN_VALUE) {
+            nf.format(BigInteger.valueOf(amount).abs())
+        } else {
+            nf.format(kotlin.math.abs(amount))
+        }
+    }
 
     fun rupiah(amount: Long, showSign: Boolean = false): String {
-        val nf = NumberFormat.getNumberInstance(idLocale)
-        val formatted = nf.format(BigInteger.valueOf(amount).abs())
+        val formatted = absNumber(amount)
         return when {
             amount < 0L -> "-Rp $formatted"
             showSign && amount > 0L -> "+Rp $formatted"
@@ -25,14 +34,12 @@ object Formatters {
     }
 
     fun rupiahNumber(amount: Long, includeDecimals: Boolean = true): String {
-        val nf = NumberFormat.getNumberInstance(idLocale)
-        val formatted = nf.format(BigInteger.valueOf(amount).abs())
+        val formatted = absNumber(amount)
         return if (includeDecimals) "$formatted,00" else formatted
     }
 
     fun rupiahSpaced(amount: Long, showSign: Boolean = false): String {
-        val nf = NumberFormat.getNumberInstance(idLocale)
-        val formatted = nf.format(BigInteger.valueOf(amount).abs())
+        val formatted = absNumber(amount)
         return when {
             amount < 0L -> "– Rp $formatted"
             showSign && amount > 0L -> "+ Rp $formatted"
