@@ -74,34 +74,34 @@ data class RawLedgerSnapshot(
 
 @Dao
 interface LedgerDao {
-    @Query("SELECT * FROM vaults ORDER BY name ASC")
+    @Query("SELECT * FROM vaults ORDER BY name ASC, id ASC")
     fun observeVaults(): Flow<List<VaultEntity>>
 
     @Query("SELECT * FROM transactions ORDER BY dateEpochDay DESC, id DESC")
     fun observeTransactions(): Flow<List<TransactionEntity>>
 
-    @Query("SELECT * FROM daily_notes")
+    @Query("SELECT * FROM daily_notes ORDER BY dateEpochDay ASC")
     fun observeNotes(): Flow<List<DailyNoteEntity>>
 
-    @Query("SELECT * FROM debts ORDER BY createdEpochDay DESC")
+    @Query("SELECT * FROM debts ORDER BY createdEpochDay DESC, id DESC")
     fun observeDebts(): Flow<List<DebtEntity>>
 
-    @Query("SELECT * FROM debt_payments ORDER BY dateEpochDay DESC")
+    @Query("SELECT * FROM debt_payments ORDER BY dateEpochDay DESC, id DESC")
     fun observePayments(): Flow<List<DebtPaymentEntity>>
 
-    @Query("SELECT * FROM vaults ORDER BY name ASC")
+    @Query("SELECT * FROM vaults ORDER BY name ASC, id ASC")
     suspend fun getVaults(): List<VaultEntity>
 
     @Query("SELECT * FROM transactions ORDER BY dateEpochDay DESC, id DESC")
     suspend fun getTransactions(): List<TransactionEntity>
 
-    @Query("SELECT * FROM daily_notes")
+    @Query("SELECT * FROM daily_notes ORDER BY dateEpochDay ASC")
     suspend fun getNotes(): List<DailyNoteEntity>
 
-    @Query("SELECT * FROM debts ORDER BY createdEpochDay DESC")
+    @Query("SELECT * FROM debts ORDER BY createdEpochDay DESC, id DESC")
     suspend fun getDebts(): List<DebtEntity>
 
-    @Query("SELECT * FROM debt_payments ORDER BY dateEpochDay DESC")
+    @Query("SELECT * FROM debt_payments ORDER BY dateEpochDay DESC, id DESC")
     suspend fun getPayments(): List<DebtPaymentEntity>
 
     @RoomTransaction
@@ -162,7 +162,52 @@ interface LedgerDao {
         if (debts.isNotEmpty()) insertDebts(debts)
         if (payments.isNotEmpty()) insertPayments(payments)
     }
+    @Query("DELETE FROM vaults WHERE id IN (:ids)")
+    suspend fun deleteVaults(ids: List<String>)
+
+    @Query("DELETE FROM transactions WHERE id IN (:ids)")
+    suspend fun deleteTransactions(ids: List<String>)
+
+    @Query("DELETE FROM daily_notes WHERE dateEpochDay IN (:days)")
+    suspend fun deleteNotes(days: List<Long>)
+
+    @Query("DELETE FROM debts WHERE id IN (:ids)")
+    suspend fun deleteDebts(ids: List<String>)
+
+    @Query("DELETE FROM debt_payments WHERE id IN (:ids)")
+    suspend fun deletePayments(ids: List<String>)
+
+    /**
+     * Diff persistence: one transaction touching only changed rows.
+     * Deletes run children-first, upserts parents-first, so the order stays
+     * safe if foreign keys are added in a later schema version.
+     */
+    @RoomTransaction
+    suspend fun applyChange(
+        upsertVaults: List<VaultEntity>,
+        deleteVaultIds: List<String>,
+        upsertTransactions: List<TransactionEntity>,
+        deleteTransactionIds: List<String>,
+        upsertNotes: List<DailyNoteEntity>,
+        deleteNoteDays: List<Long>,
+        upsertDebts: List<DebtEntity>,
+        deleteDebtIds: List<String>,
+        upsertPayments: List<DebtPaymentEntity>,
+        deletePaymentIds: List<String>
+    ) {
+        if (deletePaymentIds.isNotEmpty()) deletePayments(deletePaymentIds)
+        if (deleteTransactionIds.isNotEmpty()) deleteTransactions(deleteTransactionIds)
+        if (deleteDebtIds.isNotEmpty()) deleteDebts(deleteDebtIds)
+        if (deleteNoteDays.isNotEmpty()) deleteNotes(deleteNoteDays)
+        if (deleteVaultIds.isNotEmpty()) deleteVaults(deleteVaultIds)
+        if (upsertVaults.isNotEmpty()) insertVaults(upsertVaults)
+        if (upsertDebts.isNotEmpty()) insertDebts(upsertDebts)
+        if (upsertPayments.isNotEmpty()) insertPayments(upsertPayments)
+        if (upsertTransactions.isNotEmpty()) insertTransactions(upsertTransactions)
+        if (upsertNotes.isNotEmpty()) insertNotes(upsertNotes)
+    }
 }
+
 
 @Database(
     entities = [

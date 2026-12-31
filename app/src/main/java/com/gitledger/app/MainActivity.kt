@@ -2,11 +2,12 @@ package com.gitledger.app
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gitledger.app.data.GitLedgerDatabase
 import com.gitledger.app.data.LedgerRepository
@@ -18,12 +19,13 @@ import com.gitledger.app.ui.LedgerViewModelFactory
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         val appResolver = applicationContext.contentResolver
         val db = GitLedgerDatabase.get(this)
         val repo = LedgerRepository(db.ledgerDao())
         setContent {
             val vm: LedgerViewModel = viewModel(factory = LedgerViewModelFactory(repo))
-            val state by vm.state.collectAsState()
+            val state by vm.state.collectAsStateWithLifecycle()
 
             val exportLauncher = rememberLauncherForActivityResult(
                 ActivityResultContracts.CreateDocument("application/json")

@@ -14,13 +14,16 @@ import com.gitledger.app.domain.DebtPayment
 import com.gitledger.app.domain.DebtSummary
 import com.gitledger.app.domain.JsonCodec
 import com.gitledger.app.domain.LedgerEngine
+import com.gitledger.app.domain.LedgerInvariants
 import com.gitledger.app.domain.LedgerResult
 import com.gitledger.app.domain.LedgerSnapshot
+import com.gitledger.app.domain.SnapshotDiff
 import com.gitledger.app.domain.Transaction
 import com.gitledger.app.domain.TransactionKind
 import com.gitledger.app.domain.Vault
 import com.gitledger.app.domain.VaultKind
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,7 +37,6 @@ import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.time.LocalDate
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 
 enum class AppTab {
     OVERVIEW,
@@ -43,7 +45,14 @@ enum class AppTab {
     DEBTS
 }
 
+sealed interface LoadState {
+    data object Loading : LoadState
+    data object Ready : LoadState
+    data class Failed(val message: String, val canExportRaw: Boolean) : LoadState
+}
+
 data class LedgerUiState(
+    val loadState: LoadState = LoadState.Loading,
     val snapshot: LedgerSnapshot = LedgerSnapshot(),
     val activeTab: AppTab = AppTab.OVERVIEW,
     val darkTheme: Boolean = true,
@@ -58,41 +67,111 @@ data class LedgerUiState(
     val debtSummaries: List<DebtSummary> = emptyList(),
     val paymentsByDebt: Map<String, List<DebtPayment>> = emptyMap(),
     val calendarWeeks: List<List<DayCell>> = emptyList(),
+    val pendingImport: LedgerSnapshot? = null,
     val message: String? = null
 )
 
 class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
 
     private val writeMutex = Mutex()
-    private val deriveGen = AtomicLong(0L)
+    private val initialLoad = CompletableDeferred<Unit>()
+    // Guarded by writeMutex. Null until first Room snapshot; never mutate from placeholder state.
+    private var authoritativeSnapshot: LedgerSnapshot? = null
+    // Snapshot that failed validation: kept only for raw export / repair guidance.
+    private var failedSnapshot: LedgerSnapshot? = null
+    private var observeJob: kotlinx.coroutines.Job? = null
     private val _state = MutableStateFlow(LedgerUiState())
     val state: StateFlow<LedgerUiState> = _state.asStateFlow()
 
-    init {
-        viewModelScope.launch {
-            repo.observeSnapshot().collect { snap ->
-                applyDerived(snap = snap)
+    init { startObserving() }
+
+    fun retryLoad() {
+        if (_state.value.loadState is LoadState.Failed) {
+            _state.update { it.copy(loadState = LoadState.Loading, message = null) }
+            startObserving()
+        }
+    }
+
+    private fun startObserving() {
+        observeJob?.cancel()
+        observeJob = viewModelScope.launch {
+            try {
+                repo.observeSnapshot().collect { snap ->
+                    writeMutex.withLock {
+                        if (authoritativeSnapshot == snap) return@withLock
+                        val invalid = LedgerInvariants.validate(snap)
+                        if (invalid != null) {
+                            failedSnapshot = snap
+                            failLocked(
+                                "Data lama tidak konsisten: ${invalid.message}. " +
+                                    "Ekspor data mentah dulu, lalu impor backup yang valid untuk memperbaiki."
+                            )
+                            return@withLock
+                        }
+                        failedSnapshot = null
+                        authoritativeSnapshot = snap
+                        applyDerivedLocked(snap = snap)
+                        initialLoad.complete(Unit)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                writeMutex.withLock {
+                    failLocked("Gagal memuat data: ${e.message ?: "kesalahan penyimpanan"}. " +
+                        "Coba lagi, atau impor backup valid untuk memperbaiki.")
+                }
             }
         }
     }
 
-    private suspend fun applyDerived(
+    // Caller holds writeMutex. Settles initialLoad exceptionally so waiters
+    // surface the error instead of hanging on the loading gate forever.
+    private fun failLocked(message: String) {
+        _state.update {
+            it.copy(loadState = LoadState.Failed(message, canExportRaw = failedSnapshot != null))
+        }
+        initialLoad.completeExceptionally(IllegalStateException(message))
+    }
+
+    /** True when mutations may proceed; otherwise surfaces the load error. */
+    private suspend fun awaitReady(): Boolean {
+        try {
+            initialLoad.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Load settled as Failed (or a later import/retry recovered it).
+        }
+        val ls = _state.value.loadState
+        if (ls is LoadState.Ready) return true
+        if (ls is LoadState.Failed) reportError(ls.message)
+        return false
+    }
+
+    /** Import/export may run after load settles either way: they are the repair path. */
+    private suspend fun awaitSettled() {
+        try { initialLoad.await() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+    }
+
+    // Caller must hold writeMutex: observer, writes, and re-derives are serialized,
+    // so a stale snapshot can never overwrite a newer one.
+    private suspend fun applyDerivedLocked(
         snap: LedgerSnapshot? = null,
         year: Int? = null,
         mode: CalendarMode? = null,
         message: String? = null
     ) {
-        val gen = deriveGen.incrementAndGet()
         val cur = _state.value
-        val targetSnap = snap ?: cur.snapshot
+        val targetSnap = snap ?: authoritativeSnapshot ?: cur.snapshot
         val targetYear = year ?: cur.year
         val targetMode = mode ?: cur.calendarMode
         val computed = withContext(Dispatchers.Default) {
             derive(targetSnap, targetYear, targetMode)
         }
-        if (deriveGen.get() != gen) return
         _state.update { latest ->
             latest.copy(
+                loadState = if (authoritativeSnapshot != null) LoadState.Ready else latest.loadState,
                 snapshot = targetSnap,
                 year = targetYear,
                 calendarMode = targetMode,
@@ -156,13 +235,13 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
 
     fun selectMode(mode: CalendarMode) {
         _state.update { it.copy(calendarMode = mode) }
-        viewModelScope.launch { applyDerived(mode = mode) }
+        viewModelScope.launch { writeMutex.withLock { applyDerivedLocked(mode = mode) } }
     }
 
     fun selectYear(year: Int) {
         val clamped = year.coerceIn(2000, 2100)
         _state.update { it.copy(year = clamped) }
-        viewModelScope.launch { applyDerived(year = clamped) }
+        viewModelScope.launch { writeMutex.withLock { applyDerivedLocked(year = clamped) } }
     }
 
     fun selectDay(epochDay: Long) = _state.update { it.copy(selectedDay = epochDay) }
@@ -206,7 +285,7 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
 
     fun saveDailyNote(dateEpochDay: Long, content: String) {
         mutate("Catatan harian disimpan") {
-            LedgerResult.Ok(LedgerEngine.upsertDailyNote(it, dateEpochDay, content))
+            LedgerEngine.upsertDailyNote(it, dateEpochDay, content)
         }
     }
 
@@ -245,8 +324,13 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
         mutate("Hutang dihapus") { LedgerEngine.deleteDebt(it, debtId) }
     }
 
-    suspend fun exportJson(): String = writeMutex.withLock {
-        JsonCodec.encode(_state.value.snapshot)
+    suspend fun exportJson(): String {
+        awaitSettled()
+        return writeMutex.withLock {
+            val snap = authoritativeSnapshot ?: failedSnapshot
+                ?: throw IllegalStateException("Data belum termuat, tidak ada yang bisa diekspor")
+            JsonCodec.encode(snap)
+        }
     }
 
     fun exportBackup(resolver: ContentResolver, uri: Uri) {
@@ -275,9 +359,10 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
                 } else if (raw.isBlank()) {
                     reportError("File backup kosong")
                 } else {
+                    awaitSettled()
                     writeMutex.withLock {
                         when (val res = JsonCodec.decode(raw)) {
-                            is LedgerResult.Ok -> persistAndApply(res.value, "Backup berhasil diimpor")
+                            is LedgerResult.Ok -> stageImportLocked(res.value)
                             is LedgerResult.Err -> _state.update { it.copy(message = res.error.message) }
                         }
                     }
@@ -292,17 +377,54 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
 
     fun importJson(raw: String) {
         viewModelScope.launch {
+            awaitSettled()
             writeMutex.withLock {
                 when (val res = JsonCodec.decode(raw)) {
-                    is LedgerResult.Ok -> persistAndApply(res.value, "Backup berhasil diimpor")
+                    is LedgerResult.Ok -> stageImportLocked(res.value)
                     is LedgerResult.Err -> _state.update { it.copy(message = res.error.message) }
                 }
             }
         }
     }
 
+    // Caller holds writeMutex. Import replaces everything: stage for
+    // confirmation unless current ledger is empty or load failed (repair).
+    private suspend fun stageImportLocked(next: LedgerSnapshot) {
+        val current = authoritativeSnapshot
+        val currentEmpty = current == null || (current.vaults.isEmpty() && current.transactions.isEmpty() &&
+            current.notes.isEmpty() && current.debts.isEmpty() && current.payments.isEmpty())
+        if (currentEmpty || _state.value.loadState is LoadState.Failed) {
+            persistAndApply(next, "Backup berhasil diimpor", replace = true)
+        } else {
+            _state.update { it.copy(pendingImport = next) }
+        }
+    }
+
+    fun confirmImport() {
+        val pending = _state.value.pendingImport ?: return
+        _state.update { it.copy(pendingImport = null) }
+        viewModelScope.launch {
+            awaitSettled()
+            writeMutex.withLock { persistAndApply(pending, "Backup berhasil diimpor", replace = true) }
+        }
+    }
+
+    fun cancelImport() = _state.update { it.copy(pendingImport = null) }
+
+    fun unarchiveVault(vaultId: String) {
+        mutate("Vault diaktifkan kembali") { LedgerEngine.unarchiveVault(it, vaultId) }
+    }
+
+    fun renameVault(vaultId: String, newName: String) {
+        mutate("Nama vault diubah") { LedgerEngine.renameVault(it, vaultId, newName) }
+    }
+
+    fun editTransaction(tx: Transaction) {
+        mutate("Transaksi diubah") { LedgerEngine.editTransaction(it, tx) }
+    }
+
     fun loadDemoData() {
-        mutate("Contoh data dimuat") {
+        mutate("Contoh data dimuat", replace = true) {
             val today = LocalDate.now().toEpochDay()
             var s = LedgerSnapshot()
             s = (LedgerEngine.addVault(s, Vault("bca", "BCA", VaultKind.BANK, 4_500_000)) as LedgerResult.Ok).value
@@ -322,7 +444,7 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
             }
             s = (LedgerEngine.addDebt(s, Debt("dd1", DebtDirection.OWE, "Rina", 400_000, today - 14, today + 5, "Patungan kos", null)) as LedgerResult.Ok).value
             s = (LedgerEngine.addDebt(s, Debt("dd2", DebtDirection.OWED, "Andi", 250_000, today - 9, today - 1, "Talangin makan", null)) as LedgerResult.Ok).value
-            s = LedgerEngine.upsertDailyNote(s, today, "Cek jatuh tempo patungan kos minggu ini.")
+            s = (LedgerEngine.upsertDailyNote(s, today, "Cek jatuh tempo patungan kos minggu ini.") as LedgerResult.Ok).value
             LedgerResult.Ok(s)
         }
     }
@@ -343,22 +465,38 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
         return out.toString(Charsets.UTF_8.name())
     }
 
-    private fun mutate(okMsg: String, transform: (LedgerSnapshot) -> LedgerResult<LedgerSnapshot>) {
+    private fun mutate(
+        okMsg: String,
+        replace: Boolean = false,
+        transform: (LedgerSnapshot) -> LedgerResult<LedgerSnapshot>
+    ) {
         viewModelScope.launch {
+            if (!awaitReady()) return@launch
             writeMutex.withLock {
-                val current = _state.value.snapshot
+                val current = authoritativeSnapshot ?: return@withLock
                 when (val res = transform(current)) {
-                    is LedgerResult.Ok -> persistAndApply(res.value, okMsg)
+                    is LedgerResult.Ok -> persistAndApply(res.value, okMsg, replace)
                     is LedgerResult.Err -> _state.update { it.copy(message = res.error.message) }
                 }
             }
         }
     }
 
-    private suspend fun persistAndApply(next: LedgerSnapshot, okMsg: String) {
+    // Caller holds writeMutex. Daily mutations persist as a row diff against
+    // the authoritative snapshot; replace=true (import/demo) rewrites all.
+    // Canonical ordering keeps authoritative == Room reload echo.
+    private suspend fun persistAndApply(next: LedgerSnapshot, okMsg: String, replace: Boolean = false) {
         try {
-            repo.saveSnapshot(next)
-            applyDerived(snap = next, message = okMsg)
+            val canonicalNext = SnapshotDiff.canonical(next)
+            val current = authoritativeSnapshot
+            if (replace || current == null) {
+                repo.replaceSnapshot(canonicalNext)
+            } else {
+                repo.applyChange(SnapshotDiff.between(current, canonicalNext))
+            }
+            failedSnapshot = null
+            authoritativeSnapshot = canonicalNext
+            applyDerivedLocked(snap = canonicalNext, message = okMsg)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

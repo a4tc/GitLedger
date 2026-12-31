@@ -67,12 +67,23 @@ object JsonCodec {
             val parser = Parser(raw)
             val root = parser.parseObject()
             parser.ensureEof()
+            // Import replaces the whole snapshot, so only accept the exact
+            // canonical shape encode() writes. A missing field is a corrupt
+            // or foreign file, never an instruction to erase that section:
+            // "{}" and partial objects are rejected, not read as empty.
+            requireOnlyKeys(root, setOf("version", "vaults", "transactions", "notes", "debts", "payments"))
             val version = optLong(root, "version")
-            if (version != null && version != 1L) {
+            if (version != 1L) {
                 return LedgerResult.Err(ValidationError("Unsupported backup version: $version"))
+            }
+            for (field in listOf("vaults", "transactions", "notes", "debts", "payments")) {
+                if (root[field] !is List<*>) {
+                    return LedgerResult.Err(ValidationError("Missing backup field: $field"))
+                }
             }
             val vaults = root.optList("vaults").map {
                 val o = it as? Map<*, *> ?: throw IllegalArgumentException("Invalid vault object")
+                requireOnlyKeys(o, setOf("id", "name", "kind", "openingBalance", "archived"))
                 Vault(
                     id = reqStr(o, "id"),
                     name = reqStr(o, "name"),
@@ -83,6 +94,7 @@ object JsonCodec {
             }
             val transactions = root.optList("transactions").map {
                 val o = it as? Map<*, *> ?: throw IllegalArgumentException("Invalid transaction object")
+                requireOnlyKeys(o, setOf("id", "kind", "amount", "dateEpochDay", "vaultId", "targetVaultId", "category", "note", "linkedDebtId", "linkedPaymentId"))
                 Transaction(
                     id = reqStr(o, "id"),
                     kind = TransactionKind.valueOf(reqStr(o, "kind")),
@@ -96,15 +108,19 @@ object JsonCodec {
                     linkedPaymentId = optStr(o, "linkedPaymentId")
                 )
             }
-            val notes = root.optList("notes").map {
+            // Legacy backups may carry blank notes (old codec accepted
+            // them). Normalize by dropping them, matching upsertDailyNote
+            // blank-means-delete, instead of failing the whole restore.
+            val notes = root.optList("notes").mapNotNull {
                 val o = it as? Map<*, *> ?: throw IllegalArgumentException("Invalid note object")
-                DailyNote(
-                    dateEpochDay = reqLong(o, "dateEpochDay"),
-                    content = reqStr(o, "content")
-                )
+                requireOnlyKeys(o, setOf("dateEpochDay", "content"))
+                val content = reqStr(o, "content").trim()
+                if (content.isEmpty()) null
+                else DailyNote(dateEpochDay = reqLong(o, "dateEpochDay"), content = content)
             }
             val debts = root.optList("debts").map {
                 val o = it as? Map<*, *> ?: throw IllegalArgumentException("Invalid debt object")
+                requireOnlyKeys(o, setOf("id", "direction", "counterparty", "principalAmount", "createdEpochDay", "dueEpochDay", "note", "linkedVaultId"))
                 Debt(
                     id = reqStr(o, "id"),
                     direction = DebtDirection.valueOf(reqStr(o, "direction")),
@@ -118,6 +134,7 @@ object JsonCodec {
             }
             val payments = root.optList("payments").map {
                 val o = it as? Map<*, *> ?: throw IllegalArgumentException("Invalid payment object")
+                requireOnlyKeys(o, setOf("id", "debtId", "amount", "dateEpochDay", "vaultId", "note"))
                 DebtPayment(
                     id = reqStr(o, "id"),
                     debtId = reqStr(o, "debtId"),
@@ -127,61 +144,20 @@ object JsonCodec {
                     note = optStr(o, "note") ?: ""
                 )
             }
-            val vaultIds = vaults.map { it.id }.toSet()
-            val debtIds = debts.map { it.id }.toSet()
-            val paymentIds = payments.map { it.id }.toSet()
-            if (vaultIds.size != vaults.size) {
-                return LedgerResult.Err(ValidationError("Duplicate vault ID in backup"))
-            }
-            if (transactions.map { it.id }.toSet().size != transactions.size) {
-                return LedgerResult.Err(ValidationError("Duplicate transaction ID in backup"))
-            }
-            if (debtIds.size != debts.size) {
-                return LedgerResult.Err(ValidationError("Duplicate debt ID in backup"))
-            }
-            if (paymentIds.size != payments.size) {
-                return LedgerResult.Err(ValidationError("Duplicate payment ID in backup"))
-            }
-            if (notes.map { it.dateEpochDay }.toSet().size != notes.size) {
-                return LedgerResult.Err(ValidationError("Duplicate daily note date in backup"))
-            }
-            if (vaults.any { it.openingBalance < 0L || it.id.isBlank() || it.name.isBlank() }) {
-                return LedgerResult.Err(ValidationError("Invalid vault entry in backup"))
-            }
-            if (transactions.any { it.id.isBlank() || it.category.isBlank() || it.amount <= 0L || it.vaultId !in vaultIds }) {
-                return LedgerResult.Err(ValidationError("Invalid transaction entry in backup"))
-            }
-            if (transactions.any { it.kind == TransactionKind.TRANSFER && (it.targetVaultId == null || it.targetVaultId !in vaultIds || it.targetVaultId == it.vaultId) }) {
-                return LedgerResult.Err(ValidationError("Invalid transfer target in backup"))
-            }
-            if (transactions.any { it.kind != TransactionKind.TRANSFER && it.targetVaultId != null }) {
-                return LedgerResult.Err(ValidationError("Non-transfer transaction cannot have target vault"))
-            }
-            if (transactions.any { it.linkedDebtId != null && it.linkedDebtId !in debtIds }) {
-                return LedgerResult.Err(ValidationError("Invalid transaction debt reference in backup"))
-            }
-            if (transactions.any { it.linkedPaymentId != null && it.linkedPaymentId !in paymentIds }) {
-                return LedgerResult.Err(ValidationError("Invalid transaction payment reference in backup"))
-            }
-            if (debts.any { it.id.isBlank() || it.principalAmount <= 0L || it.counterparty.isBlank() }) {
-                return LedgerResult.Err(ValidationError("Invalid debt entry in backup"))
-            }
-            if (debts.any { it.linkedVaultId != null && it.linkedVaultId !in vaultIds }) {
-                return LedgerResult.Err(ValidationError("Invalid debt vault reference in backup"))
-            }
-            if (payments.any { it.id.isBlank() || it.amount <= 0L || it.debtId !in debtIds || (it.vaultId != null && it.vaultId !in vaultIds) }) {
-                return LedgerResult.Err(ValidationError("Invalid payment entry in backup"))
-            }
-            val paidByDebt = HashMap<String, Long>()
-            for (pay in payments) {
-                paidByDebt[pay.debtId] = LedgerEngine.safeAdd(paidByDebt[pay.debtId] ?: 0L, pay.amount)
-            }
-            if (debts.any { (paidByDebt[it.id] ?: 0L) > it.principalAmount }) {
-                return LedgerResult.Err(ValidationError("Payment total exceeds debt principal in backup"))
-            }
-            LedgerResult.Ok(LedgerSnapshot(vaults, transactions, notes, debts, payments))
+            val snapshot = LedgerSnapshot(vaults, transactions, notes, debts, payments)
+            val error = LedgerInvariants.validate(snapshot)
+            if (error != null) return LedgerResult.Err(error)
+            LedgerResult.Ok(snapshot)
         } catch (e: Exception) {
             LedgerResult.Err(ValidationError(e.message ?: "Malformed JSON backup"))
+        }
+    }
+
+    private fun requireOnlyKeys(o: Map<*, *>, allowed: Set<String>) {
+        for (key in o.keys) {
+            if (key !is String || key !in allowed) {
+                throw IllegalArgumentException("Unknown backup field: $key")
+            }
         }
     }
 

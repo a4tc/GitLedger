@@ -3,6 +3,7 @@ package com.gitledger.app.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -23,6 +25,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -64,8 +69,10 @@ fun GithubCalendarCard(
 ) {
     val p = LocalGitHubPalette.current
     val listState = rememberLazyListState()
-    val cellSize = 13.dp
-    val cellGap = 3.dp
+    val cellSize = 15.dp
+    // Hit area larger than visual cell; pitch stays compact, gap is padding.
+    val hitSize = 20.dp
+    val cellGap = 0.dp
     val shape = RoundedCornerShape(16.dp)
     val selectedCell = remember(weeks, selectedDay) {
         weeks.asSequence().flatten().firstOrNull { it.dateEpochDay == selectedDay }
@@ -163,7 +170,7 @@ fun GithubCalendarCard(
                         5 -> "Fri"
                         else -> ""
                     }
-                    Box(modifier = Modifier.height(cellSize), contentAlignment = Alignment.CenterStart) {
+                    Box(modifier = Modifier.height(hitSize), contentAlignment = Alignment.CenterStart) {
                         Text(text = label, color = p.textMuted, fontSize = 9.sp)
                     }
                 }
@@ -174,7 +181,7 @@ fun GithubCalendarCard(
                 horizontalArrangement = Arrangement.spacedBy(cellGap),
                 modifier = Modifier.weight(1f)
             ) {
-                itemsIndexed(weeks) { index, column ->
+                itemsIndexed(weeks, key = { _, column -> column.first().dateEpochDay }, contentType = { _, _ -> "week" }) { index, column ->
                     val firstInYear = column.firstOrNull { it.isInYear }
                     val monthLabel = if (firstInYear != null) {
                         val date = LocalDate.ofEpochDay(firstInYear.dateEpochDay)
@@ -205,12 +212,30 @@ fun GithubCalendarCard(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(cellSize)
-                                    .clip(RoundedCornerShape(3.dp))
-                                    .background(bg)
-                                    .border(if (isSelected) 1.5.dp else 0.75.dp, borderColor, RoundedCornerShape(3.dp))
-                                    .clickable(enabled = cell.isInYear) { onSelectDay(cell.dateEpochDay) }
-                            )
+                                    .size(hitSize)
+                                    .then(
+                                        if (cell.isInYear) Modifier
+                                            .semantics {
+                                                contentDescription = "${Formatters.fullDate(cell.dateEpochDay)}, " +
+                                                    "net ${Formatters.rupiah(cell.net, showSign = true)}, " +
+                                                    "${cell.txCount} transaksi" +
+                                                    if (cell.hasNote) ", ada catatan" else ""
+                                            }
+                                            .selectable(selected = isSelected, role = Role.Button) {
+                                                onSelectDay(cell.dateEpochDay)
+                                            }
+                                        else Modifier
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(cellSize * 0.62f)
+                                        .clip(CircleShape)
+                                        .background(bg)
+                                        .border(if (isSelected) 1.5.dp else 0.75.dp, borderColor, CircleShape)
+                                )
+                            }
                         }
                     }
                 }

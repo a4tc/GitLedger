@@ -2,6 +2,7 @@ package com.gitledger.app
 
 import com.gitledger.app.domain.CalendarMode
 import com.gitledger.app.domain.CellTone
+import com.gitledger.app.domain.DailyNote
 import com.gitledger.app.domain.Debt
 import com.gitledger.app.domain.DebtDirection
 import com.gitledger.app.domain.DebtPayment
@@ -10,6 +11,7 @@ import com.gitledger.app.domain.JsonCodec
 import com.gitledger.app.domain.LedgerEngine
 import com.gitledger.app.domain.LedgerResult
 import com.gitledger.app.domain.LedgerSnapshot
+import com.gitledger.app.domain.SnapshotDiff
 import com.gitledger.app.domain.Transaction
 import com.gitledger.app.domain.TransactionKind
 import com.gitledger.app.domain.Vault
@@ -115,9 +117,9 @@ fun main() {
     expectErr("cannot post expense on archived vault", LedgerEngine.addTransaction(s, Transaction("bad-arch", TransactionKind.EXPENSE, 100, today, "ovo", null, "Test")))
     expectErr("cannot transfer into archived vault", LedgerEngine.addTransaction(s, Transaction("bad-arch2", TransactionKind.TRANSFER, 100, today, "bca", "ovo", "Test")))
 
-    s = LedgerEngine.upsertDailyNote(s, today, "  Gaji masuk & bayar cicilan Budi  ")
+    s = unwrap(LedgerEngine.upsertDailyNote(s, today, "  Gaji masuk & bayar cicilan Budi  "))
     check("note saved trimmed", s.notes.find { it.dateEpochDay == today }?.content == "Gaji masuk & bayar cicilan Budi")
-    s = LedgerEngine.upsertDailyNote(s, today - 5, "   ")
+    s = unwrap(LedgerEngine.upsertDailyNote(s, today - 5, "   "))
     check("blank note not stored", s.notes.none { it.dateEpochDay == today - 5 })
 
     val leapCal = LedgerEngine.buildGithubCalendar(s, 2024, CalendarMode.NET)
@@ -135,7 +137,7 @@ fun main() {
     check("auto-scale hits all 4 positive tones", setOf(CellTone.POS_1, CellTone.POS_2, CellTone.POS_3, CellTone.POS_4).all { t -> scaledNet.any { it.tone == t } })
     check("auto-scale hits all 4 negative tones", setOf(CellTone.NEG_1, CellTone.NEG_2, CellTone.NEG_3, CellTone.NEG_4).all { t -> scaledNet.any { it.tone == t } })
 
-    val tricky = LedgerEngine.upsertDailyNote(s, today - 2, "Quote: \"ok\" \\ slash\nline2\t🔥")
+    val tricky = unwrap(LedgerEngine.upsertDailyNote(s, today - 2, "Quote: \"ok\" \\ slash\nline2\t🔥"))
     val encoded = JsonCodec.encode(tricky)
     val decoded = unwrap(JsonCodec.decode(encoded))
     check("json round-trip vaults", decoded.vaults == tricky.vaults)
@@ -196,6 +198,121 @@ fun main() {
     expectErr("json rejects duplicate daily note date", JsonCodec.decode("""{"notes":[{"dateEpochDay":100,"content":"a"},{"dateEpochDay":100,"content":"b"}]}"""))
     expectErr("json rejects unsupported version", JsonCodec.decode("""{"version":999,"vaults":[]}"""))
     check("formatters clamp extreme epochDay", Formatters.fullDate(Long.MAX_VALUE).isNotBlank() && Formatters.shortDate(Long.MIN_VALUE).isNotBlank())
+
+
+    // --- Arena invariant fixes: canonical backup, linked-leg coherence, vault-leg consistency ---
+    expectErr("json rejects empty object", JsonCodec.decode("{}"))
+    expectErr("json rejects missing version", JsonCodec.decode("{\"vaults\":[],\"transactions\":[],\"notes\":[],\"debts\":[],\"payments\":[]}"))
+    expectErr("json rejects missing payments field", JsonCodec.decode("{\"version\":1,\"vaults\":[],\"transactions\":[],\"notes\":[],\"debts\":[]}"))
+    check("json accepts explicit canonical empty backup", unwrap(JsonCodec.decode(JsonCodec.encode(LedgerSnapshot()))) == LedgerSnapshot())
+
+    var tracked = unwrap(LedgerEngine.addVault(LedgerSnapshot(), Vault("tv", "Main", VaultKind.BANK, 1_000_000)))
+    tracked = unwrap(LedgerEngine.addDebt(tracked, Debt("td", DebtDirection.OWE, "Rina", 400_000, today, null, "", "tv")))
+    check("tracked borrowing round-trips", unwrap(JsonCodec.decode(JsonCodec.encode(tracked))) == tracked)
+    expectErr("engine rejects vault-less payment on vault-linked debt", LedgerEngine.addDebtPayment(tracked, DebtPayment("tp0", "td", 100_000, today, null)))
+    val nwBeforeTrackedPay = LedgerEngine.netWorth(tracked, today)
+    val trackedPaid = unwrap(LedgerEngine.addDebtPayment(tracked, DebtPayment("tp1", "td", 100_000, today, "tv")))
+    check("tracked debt payment preserves net worth", LedgerEngine.netWorth(trackedPaid, today) == nwBeforeTrackedPay)
+    check("tracked payment round-trips", unwrap(JsonCodec.decode(JsonCodec.encode(trackedPaid))) == trackedPaid)
+
+    var trackedOwed = unwrap(LedgerEngine.addVault(LedgerSnapshot(), Vault("tv", "Main", VaultKind.BANK, 1_000_000)))
+    trackedOwed = unwrap(LedgerEngine.addDebt(trackedOwed, Debt("to", DebtDirection.OWED, "Andi", 300_000, today, null, "", "tv")))
+    expectErr("engine rejects vault-less repayment of vault-linked receivable", LedgerEngine.addDebtPayment(trackedOwed, DebtPayment("top0", "to", 50_000, today, null)))
+    val nwBeforeOwedPay = LedgerEngine.netWorth(trackedOwed, today)
+    val owedPaid = unwrap(LedgerEngine.addDebtPayment(trackedOwed, DebtPayment("top1", "to", 50_000, today, "tv")))
+    check("tracked receivable repayment preserves net worth", LedgerEngine.netWorth(owedPaid, today) == nwBeforeOwedPay)
+
+    fun decodeErr(name: String, snap: LedgerSnapshot) = expectErr(name, JsonCodec.decode(JsonCodec.encode(snap)))
+    decodeErr("import rejects vault-linked debt without init tx", tracked.copy(transactions = emptyList()))
+    decodeErr("import rejects init tx amount mismatch", tracked.copy(transactions = tracked.transactions.map { it.copy(amount = it.amount + 1) }))
+    decodeErr("import rejects init tx kind mismatch", tracked.copy(transactions = tracked.transactions.map { it.copy(kind = TransactionKind.EXPENSE) }))
+    decodeErr("import rejects init tx date mismatch", tracked.copy(transactions = tracked.transactions.map { it.copy(dateEpochDay = it.dateEpochDay + 1) }))
+    decodeErr("import rejects duplicate init tx", tracked.copy(transactions = tracked.transactions + tracked.transactions.single().copy(id = "dup-init")))
+    decodeErr("import rejects init tx on unlinked debt", tracked.copy(debts = tracked.debts.map { it.copy(linkedVaultId = null) }))
+    decodeErr("import rejects vault payment without tx", trackedPaid.copy(transactions = trackedPaid.transactions.filterNot { it.linkedPaymentId != null }))
+    decodeErr("import rejects payment tx amount mismatch", trackedPaid.copy(transactions = trackedPaid.transactions.map { if (it.linkedPaymentId != null) it.copy(amount = it.amount + 1) else it }))
+    decodeErr("import rejects payment tx wrong debt link", trackedPaid.copy(transactions = trackedPaid.transactions.map { if (it.linkedPaymentId != null) it.copy(linkedDebtId = null) else it }))
+    decodeErr("import rejects vault-less payment on vault-linked debt", tracked.copy(payments = listOf(DebtPayment("px", "td", 10_000, today, null))))
+    decodeErr("import rejects tx for vault-less payment", tracked.copy(
+        debts = tracked.debts.map { it.copy(linkedVaultId = null) },
+        transactions = listOf(Transaction("orphan-pay", TransactionKind.EXPENSE, 10_000, today, "tv", null, "Bayar", "", "td", "px")),
+        payments = listOf(DebtPayment("px", "td", 10_000, today, null))
+    ))
+    expectErr("engine rejects manual extra linked tx", LedgerEngine.addTransaction(tracked, Transaction("manual", TransactionKind.INCOME, 1, today, "tv", null, "Manual", "", "td", null)))
+
+
+    // --- Swarm fix2 domain: archived settlement, note gate, temporal, strict backup ---
+    var arch = unwrap(LedgerEngine.addVault(LedgerSnapshot(), Vault("av", "Only", VaultKind.BANK, 0)))
+    arch = unwrap(LedgerEngine.addDebt(arch, Debt("ad", DebtDirection.OWE, "X", 500, today, null, "", "av")))
+    arch = unwrap(LedgerEngine.archiveVault(arch, "av"))
+    expectErr("manual tx still blocked on archived vault", LedgerEngine.addTransaction(arch, Transaction("am", TransactionKind.EXPENSE, 1, today, "av", null, "Manual")))
+    val archPaid = unwrap(LedgerEngine.addDebtPayment(arch, DebtPayment("ap", "ad", 500, today, "av")))
+    check("archived sole linked vault debt settles via archived vault", LedgerEngine.debtSummary(archPaid, "ad", today)!!.isSettled)
+
+    val incoherent = tracked.copy(transactions = emptyList())
+    expectErr("upsertDailyNote rejects incoherent snapshot", LedgerEngine.upsertDailyNote(incoherent, today, "hi"))
+    check("upsertDailyNote blank deletes on coherent snapshot", unwrap(LedgerEngine.upsertDailyNote(s, today, "  ")).notes.none { it.dateEpochDay == today })
+
+    val blankNoteDecoded = unwrap(JsonCodec.decode(JsonCodec.encode(LedgerSnapshot(notes = listOf(DailyNote(today, "  "))))))
+    check("legacy blank note normalized away on import", blankNoteDecoded.notes.isEmpty())
+
+    expectErr("engine rejects due before created", LedgerEngine.addDebt(LedgerSnapshot(), Debt("bd", DebtDirection.OWE, "X", 100, today, today - 1)))
+    expectErr("engine rejects payment before debt created", LedgerEngine.addDebtPayment(tracked, DebtPayment("bp", "td", 1, today - 1, "tv")))
+    decodeErr("import rejects due before created", LedgerSnapshot(debts = listOf(Debt("bd", DebtDirection.OWE, "X", 100, today, today - 1))))
+    decodeErr("import rejects payment before debt created", LedgerSnapshot(
+        debts = listOf(Debt("bd", DebtDirection.OWE, "X", 100, today, null)),
+        payments = listOf(DebtPayment("bp", "bd", 50, today - 1, null))
+    ))
+
+    expectErr("json rejects extra root field", JsonCodec.decode("{\"version\":1,\"vaults\":[],\"transactions\":[],\"notes\":[],\"debts\":[],\"payments\":[],\"foreign\":true}"))
+    expectErr("json rejects extra nested field", JsonCodec.decode("{\"version\":1,\"vaults\":[{\"id\":\"v\",\"name\":\"A\",\"kind\":\"CASH\",\"openingBalance\":0,\"archived\":false,\"foreign\":1}],\"transactions\":[],\"notes\":[],\"debts\":[],\"payments\":[]}"))
+
+
+    // --- SnapshotDiff: canonical echo + diff property ---
+    val shuffled = s.copy(
+        vaults = s.vaults.reversed(),
+        transactions = s.transactions.reversed(),
+        notes = s.notes.reversed(),
+        debts = s.debts.reversed(),
+        payments = s.payments.reversed()
+    )
+    check("canonical ordering erases append vs reload order", SnapshotDiff.canonical(shuffled) == SnapshotDiff.canonical(s))
+    check("diff of identical snapshots is empty", SnapshotDiff.between(s, s).isEmpty)
+    check("diff ignores pure reordering", SnapshotDiff.between(SnapshotDiff.canonical(s), shuffled).isEmpty)
+
+    val diffRng = Random(7)
+    var diffSnap = unwrap(LedgerEngine.addVault(LedgerSnapshot(), Vault("dv", "Diff", VaultKind.BANK, 1_000_000)))
+    diffSnap = unwrap(LedgerEngine.addVault(diffSnap, Vault("dw", "Wallet", VaultKind.E_WALLET, 0)))
+    var diffSeq = 0
+    repeat(300) {
+        val before = SnapshotDiff.canonical(diffSnap)
+        val next = when (diffRng.nextInt(6)) {
+            0 -> unwrap(LedgerEngine.addTransaction(diffSnap, Transaction("dt-${diffSeq++}", TransactionKind.EXPENSE, diffRng.nextLong(1, 5000), today - diffRng.nextLong(0, 60), "dv", null, "Cat")))
+            1 -> unwrap(LedgerEngine.addTransaction(diffSnap, Transaction("dt-${diffSeq++}", TransactionKind.TRANSFER, diffRng.nextLong(1, 5000), today - diffRng.nextLong(0, 60), "dv", "dw", "Transfer")))
+            2 -> if (diffSnap.transactions.any { it.linkedDebtId == null }) {
+                val victim = diffSnap.transactions.filter { it.linkedDebtId == null }.random(diffRng)
+                unwrap(LedgerEngine.deleteTransaction(diffSnap, victim.id))
+            } else diffSnap
+            3 -> unwrap(LedgerEngine.upsertDailyNote(diffSnap, today - diffRng.nextLong(0, 30), "note ${diffSeq++}"))
+            4 -> unwrap(LedgerEngine.addDebt(diffSnap, Debt("dd-${diffSeq++}", DebtDirection.OWE, "X", diffRng.nextLong(100, 9000), today, today + 7, "", "dv")))
+            else -> {
+                val open = diffSnap.debts.firstOrNull { d ->
+                    (LedgerEngine.debtSummary(diffSnap, d.id, today)?.remaining ?: 0) > 0
+                }
+                if (open != null) {
+                    val remaining = LedgerEngine.debtSummary(diffSnap, open.id, today)!!.remaining
+                    unwrap(LedgerEngine.addDebtPayment(diffSnap, DebtPayment("dp-${diffSeq++}", open.id, remaining, today, "dv")))
+                } else diffSnap
+            }
+        }
+        val applied = SnapshotDiff.apply(before, SnapshotDiff.between(before, next))
+        check("diff property apply(diff(old,new),old)==canonical(new) step $it", applied == SnapshotDiff.canonical(next))
+        diffSnap = next
+    }
+    val wipeChange = SnapshotDiff.between(diffSnap, LedgerSnapshot())
+    check("diff to empty deletes every row", SnapshotDiff.apply(diffSnap, wipeChange) == LedgerSnapshot())
+    val birthChange = SnapshotDiff.between(LedgerSnapshot(), diffSnap)
+    check("diff from empty upserts every row", SnapshotDiff.apply(LedgerSnapshot(), birthChange) == SnapshotDiff.canonical(diffSnap))
 
     println("ALL $passed STRESS TESTS PASSED")
 }

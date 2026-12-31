@@ -1,5 +1,10 @@
 package com.gitledger.app.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,15 +16,18 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -35,8 +43,9 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -61,6 +70,7 @@ import androidx.compose.ui.Modifier
 import android.os.Build
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Offset
@@ -88,11 +98,11 @@ private fun GlassCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val p = LocalGitHubPalette.current
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(24.dp)
     Column(
         modifier = modifier
             .clip(shape)
-            .background(Brush.verticalGradient(listOf(p.glassElevated, p.glassSurface)))
+            .background(p.glassSurface)
             .border(1.dp, p.glassBorder, shape)
             .padding(padding.dp),
         content = content
@@ -136,37 +146,42 @@ fun GitLedgerApp(
         }
     }
 
+    when (val ls = state.loadState) {
+        is LoadState.Loading -> {
+            Box(
+                modifier = Modifier.fillMaxSize().background(p.bgCanvas),
+                contentAlignment = Alignment.Center
+            ) { CircularProgressIndicator(color = p.success) }
+            return
+        }
+        is LoadState.Failed -> {
+            Box(
+                modifier = Modifier.fillMaxSize().background(p.bgCanvas).padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Data gagal dimuat", color = p.textPrimary, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(ls.message, color = p.textMuted)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick = { vm.retryLoad() }) { Text("Coba Lagi") }
+                    if (ls.canExportRaw) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(onClick = onExportBackup) { Text("Ekspor Data Mentah") }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onImportBackup) { Text("Impor Backup") }
+                }
+            }
+            return
+        }
+        is LoadState.Ready -> Unit
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(p.bgCanvas)
     ) {
-        val glowModifier = Modifier
-            .fillMaxSize()
-            .then(
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    Modifier.blur(56.dp)
-                } else {
-                    Modifier
-                }
-            )
-            .drawBehind {
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(p.glowPrimary, Color.Transparent),
-                        center = Offset(size.width * 0.18f, size.height * 0.08f),
-                        radius = size.maxDimension * 0.55f
-                    )
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(p.glowSecondary, Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.82f),
-                        radius = size.maxDimension * 0.62f
-                    )
-                )
-            }
-        Box(modifier = glowModifier)
         Scaffold(
             containerColor = Color.Transparent,
             snackbarHost = { SnackbarHost(snackbar) },
@@ -174,8 +189,8 @@ fun GitLedgerApp(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(p.glassSurface)
-                        .border(0.75.dp, p.glassBorder)
+                        .background(p.bgCanvas)
+                        .statusBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -205,9 +220,9 @@ fun GitLedgerApp(
             },
             floatingActionButton = {
                 FloatingActionButton(
-                    containerColor = p.successStrong,
-                    contentColor = Color.White,
-                    shape = RoundedCornerShape(16.dp),
+                    containerColor = Color.White,
+                    contentColor = Color.Black,
+                    shape = RoundedCornerShape(18.dp),
                     onClick = {
                         when (state.activeTab) {
                             AppTab.VAULTS -> showAddVault = true
@@ -221,43 +236,42 @@ fun GitLedgerApp(
             },
             bottomBar = {
                 val navColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = p.success,
+                    selectedIconColor = Color.White,
                     selectedTextColor = p.textPrimary,
-                    indicatorColor = p.successStrong.copy(alpha = 0.22f),
+                    indicatorColor = Color.White.copy(alpha = 0.14f),
                     unselectedIconColor = p.textMuted,
                     unselectedTextColor = p.textMuted
                 )
                 NavigationBar(
                     containerColor = p.glassSurface,
                     tonalElevation = 0.dp,
-                    modifier = Modifier.border(0.75.dp, p.glassBorder)
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .clip(RoundedCornerShape(28.dp))
+                        .border(0.75.dp, p.glassBorder, RoundedCornerShape(28.dp))
                 ) {
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.OVERVIEW,
                         onClick = { vm.selectTab(AppTab.OVERVIEW) },
                         icon = { Icon(Icons.Default.GridView, contentDescription = "Overview") },
-                        label = { Text("Overview", fontSize = 11.sp) },
                         colors = navColors
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.TRANSACTIONS,
                         onClick = { vm.selectTab(AppTab.TRANSACTIONS) },
                         icon = { Icon(Icons.AutoMirrored.Filled.ReceiptLong, contentDescription = "Transaksi") },
-                        label = { Text("Transaksi", fontSize = 11.sp) },
                         colors = navColors
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.VAULTS,
                         onClick = { vm.selectTab(AppTab.VAULTS) },
                         icon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = "Vault") },
-                        label = { Text("Vault", fontSize = 11.sp) },
                         colors = navColors
                     )
                     NavigationBarItem(
                         selected = state.activeTab == AppTab.DEBTS,
                         onClick = { vm.selectTab(AppTab.DEBTS) },
                         icon = { Icon(Icons.Default.CreditCard, contentDescription = "Hutang") },
-                        label = { Text("Hutang", fontSize = 11.sp) },
                         colors = navColors
                     )
                 }
@@ -300,7 +314,7 @@ fun GitLedgerApp(
 
     if (showAddDebt) {
         AddDebtDialog(state = state, onDismiss = { showAddDebt = false }) { dir, cp, principal, due, note, vaultId ->
-            vm.addDebt(dir, cp, principal, state.selectedDay, due, note, vaultId)
+            vm.addDebt(dir, cp, principal, java.time.LocalDate.now().toEpochDay(), due, note, vaultId)
             showAddDebt = false
         }
     }
@@ -371,6 +385,25 @@ fun GitLedgerApp(
             )
         }
     }
+    state.pendingImport?.let { pending ->
+        val pendingEmpty = pending.vaults.isEmpty() && pending.transactions.isEmpty() &&
+            pending.notes.isEmpty() && pending.debts.isEmpty() && pending.payments.isEmpty()
+        ConfirmDialog(
+            title = if (pendingEmpty) "Impor backup kosong?" else "Ganti semua data dengan backup ini?",
+            body = if (pendingEmpty) {
+                "Backup ini tidak berisi data apa pun. Mengimpornya akan menghapus seluruh vault, transaksi, hutang, dan catatan saat ini."
+            } else {
+                "Backup berisi ${pending.vaults.size} vault, ${pending.transactions.size} transaksi, " +
+                    "${pending.debts.size} hutang/piutang, dan ${pending.notes.size} catatan. " +
+                    "Data saat ini akan diganti seluruhnya dan tidak bisa dikembalikan."
+            },
+            confirmLabel = "Impor & Ganti Data",
+            onDismiss = vm::cancelImport,
+            onConfirm = vm::confirmImport
+        )
+    }
+
+
 }
 
 @Composable
@@ -424,7 +457,7 @@ private fun VaultPicker(
                 VaultChip("Tanpa Vault", selectedId == null, p) { onSelect(null) }
             }
         }
-        items(vaults, key = { it.id }) { v ->
+        items(vaults, key = { it.id }, contentType = { "vault-chip" }) { v ->
             VaultChip(v.name, selectedId == v.id, p) { onSelect(v.id) }
         }
     }
@@ -457,10 +490,40 @@ private fun OverviewScreen(state: LedgerUiState, vm: LedgerViewModel, onOpenAddV
     val p = LocalGitHubPalette.current
     val dayTxs = state.snapshot.transactions.filter { it.dateEpochDay == state.selectedDay }
     val savedNote = state.snapshot.notes.find { it.dateEpochDay == state.selectedDay }?.content ?: ""
+    var confirmDemo by remember { mutableStateOf(false) }
     var noteDraft by remember(state.selectedDay) { mutableStateOf(savedNote) }
+    var lastSavedNote by remember(state.selectedDay) { mutableStateOf(savedNote) }
+    LaunchedEffect(savedNote) {
+        if (noteDraft == lastSavedNote) noteDraft = savedNote
+        lastSavedNote = savedNote
+    }
 
+    Row(modifier = Modifier.fillMaxSize()) {
+        // Rail vault: inisial lingkaran + saldo vertikal, struktur referensi al.
+        Column(
+            modifier = Modifier.width(64.dp).fillMaxSize().border(0.75.dp, p.glassBorder).padding(vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("Git\nLedger", color = p.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            state.snapshot.vaults.forEach { vault ->
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        modifier = Modifier.size(44.dp).clip(CircleShape).border(1.dp, p.textMuted, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(vault.name.take(1).uppercase(), color = p.textPrimary, fontSize = 14.sp)
+                    }
+                    Text(
+                        Formatters.rupiah(state.vaultBalances[vault.id] ?: 0L),
+                        color = p.textMuted, fontSize = 9.sp, maxLines = 1,
+                        modifier = Modifier.rotate(-90f)
+                    )
+                }
+            }
+        }
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
+        modifier = Modifier.weight(1f).fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (state.snapshot.vaults.isEmpty()) {
@@ -468,31 +531,59 @@ private fun OverviewScreen(state: LedgerUiState, vm: LedgerViewModel, onOpenAddV
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text("Mulai catat keuanganmu", color = p.textPrimary, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
-                    Text("Tambahkan rekening atau cash pertama, atau muat contoh data.", color = p.textMuted, fontSize = 12.sp)
+                    Text("Tambahkan rekening atau cash pertamamu untuk mulai mencatat.", color = p.textMuted, fontSize = 12.sp)
                     Spacer(Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    // Jalur utama penuh; contoh data sekunder, bukan pilihan setara.
+                    Button(
+                        onClick = onOpenAddVault,
+                        colors = ButtonDefaults.buttonColors(containerColor = p.successStrong),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
-                            onClick = onOpenAddVault,
-                            colors = ButtonDefaults.buttonColors(containerColor = p.successStrong),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Tambah Vault", color = Color.White, fontSize = 12.sp)
-                        }
-                        OutlinedButton(onClick = vm::loadDemoData, shape = RoundedCornerShape(10.dp)) {
-                            Text("Muat Contoh Data", color = p.textPrimary, fontSize = 12.sp)
-                        }
+                        Text("Tambah Vault", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    TextButton(
+                        onClick = { confirmDemo = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("atau lihat contoh data dulu", color = p.textMuted, fontSize = 12.sp)
                     }
                 }
             }
         }
 
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatCard("Kas Tersedia", Formatters.rupiah(state.availableCash), p.textPrimary, Modifier.weight(1f))
-                StatCard("Net Worth", Formatters.rupiah(state.netWorth), if (state.netWorth >= 0) p.success else p.danger, Modifier.weight(1f))
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("TOTAL KAS", color = p.textMuted, fontSize = 12.sp)
+                Spacer(Modifier.height(4.dp))
+                AnimatedContent(
+                    targetState = state.availableCash,
+                    transitionSpec = { (fadeIn() + slideInVertically { it / 3 }) togetherWith fadeOut() },
+                    label = "totalKas"
+                ) { cash ->
+                    Text(
+                        Formatters.rupiah(cash),
+                        color = if (cash < 0) p.danger else p.success,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 22.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TabularStyle
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Kekayaan Bersih  ", color = p.textMuted, fontSize = 12.sp)
+                    Text(
+                        Formatters.rupiah(state.netWorth),
+                        color = if (state.netWorth >= 0) p.success else p.danger,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TabularStyle
+                    )
+                }
             }
         }
 
@@ -571,6 +662,20 @@ private fun OverviewScreen(state: LedgerUiState, vm: LedgerViewModel, onOpenAddV
             }
         }
     }
+    }
+    if (confirmDemo) {
+        ConfirmDialog(
+            title = "Muat contoh data?",
+            body = "Contoh data mengganti seluruh data saat ini, termasuk hutang dan catatan yang mungkin sudah ada. Data yang terganti tidak bisa dikembalikan.",
+            confirmLabel = "Muat Contoh Data",
+            onDismiss = { confirmDemo = false },
+            onConfirm = {
+                confirmDemo = false
+                vm.loadDemoData()
+            }
+        )
+    }
+
 }
 
 @Composable
@@ -584,7 +689,7 @@ private fun TransactionsScreen(state: LedgerUiState, onRequestDelete: (Transacti
         if (state.snapshot.transactions.isEmpty()) {
             item { Text("Belum ada transaksi.", color = p.textMuted, fontSize = 13.sp) }
         } else {
-            items(state.snapshot.transactions, key = { it.id }) { tx ->
+            items(state.snapshot.transactions, key = { it.id }, contentType = { "transaction" }) { tx ->
                 val color = when (tx.kind) {
                     TransactionKind.INCOME -> p.success
                     TransactionKind.EXPENSE -> p.danger
@@ -653,7 +758,7 @@ private fun VaultsScreen(
                 }
             }
         }
-        items(state.snapshot.vaults, key = { it.id }) { v ->
+        items(state.snapshot.vaults, key = { it.id }, contentType = { "vault" }) { v ->
             val bal = state.vaultBalances[v.id] ?: 0L
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -713,7 +818,7 @@ private fun DebtsScreen(
         if (summaries.isEmpty()) {
             item { Text("Belum ada catatan hutang atau piutang.", color = p.textMuted, fontSize = 13.sp) }
         } else {
-            items(summaries, key = { it.debt.id }) { sum ->
+            items(summaries, key = { it.debt.id }, contentType = { "debt" }) { sum ->
                 val isOwe = sum.debt.direction == DebtDirection.OWE
                 val badgeText = when {
                     sum.isSettled -> "Lunas"
@@ -1109,7 +1214,7 @@ private fun AddDebtDialog(
                 enabled = valid && !submitted,
                 onClick = {
                     submitted = true
-                    val due = parsedDueDays?.let { state.selectedDay + it }
+                    val due = parsedDueDays?.let { java.time.LocalDate.now().toEpochDay() + it }
                     onSave(direction, counterparty, principal, due, note, linkedVaultId)
                 }
             ) {

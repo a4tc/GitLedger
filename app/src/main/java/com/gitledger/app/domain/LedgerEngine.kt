@@ -10,28 +10,92 @@ object LedgerEngine {
 
     private const val DUE_SOON_DAYS = 7L
 
+    /** Every snapshot the engine returns must satisfy the shared invariants. */
+    private fun checked(next: LedgerSnapshot): LedgerResult<LedgerSnapshot> {
+        val error = LedgerInvariants.validate(next)
+        return if (error == null) LedgerResult.Ok(next) else LedgerResult.Err(error)
+    }
+
     fun addVault(snapshot: LedgerSnapshot, vault: Vault): LedgerResult<LedgerSnapshot> {
         if (vault.id.isBlank()) return LedgerResult.Err(ValidationError("Vault ID cannot be blank"))
         if (vault.name.isBlank()) return LedgerResult.Err(ValidationError("Vault name cannot be blank"))
         if (vault.openingBalance < 0L) return LedgerResult.Err(ValidationError("Opening balance cannot be negative"))
         if (snapshot.vaults.any { it.id == vault.id }) return LedgerResult.Err(ValidationError("Duplicate vault ID"))
-        return LedgerResult.Ok(snapshot.copy(vaults = snapshot.vaults + vault))
+        return checked(snapshot.copy(vaults = snapshot.vaults + vault))
     }
 
     fun archiveVault(snapshot: LedgerSnapshot, vaultId: String): LedgerResult<LedgerSnapshot> {
         if (snapshot.vaults.none { it.id == vaultId }) return LedgerResult.Err(ValidationError("Vault not found"))
         val updated = snapshot.vaults.map { if (it.id == vaultId) it.copy(archived = true) else it }
-        return LedgerResult.Ok(snapshot.copy(vaults = updated))
+        return checked(snapshot.copy(vaults = updated))
     }
 
-    fun addTransaction(snapshot: LedgerSnapshot, tx: Transaction): LedgerResult<LedgerSnapshot> {
+    fun unarchiveVault(snapshot: LedgerSnapshot, vaultId: String): LedgerResult<LedgerSnapshot> {
+        if (snapshot.vaults.none { it.id == vaultId }) return LedgerResult.Err(ValidationError("Vault not found"))
+        val updated = snapshot.vaults.map { if (it.id == vaultId) it.copy(archived = false) else it }
+        return checked(snapshot.copy(vaults = updated))
+    }
+
+    fun renameVault(snapshot: LedgerSnapshot, vaultId: String, newName: String): LedgerResult<LedgerSnapshot> {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) return LedgerResult.Err(ValidationError("Vault name cannot be blank"))
+        if (snapshot.vaults.none { it.id == vaultId }) return LedgerResult.Err(ValidationError("Vault not found"))
+        val updated = snapshot.vaults.map { if (it.id == vaultId) it.copy(name = trimmed) else it }
+        return checked(snapshot.copy(vaults = updated))
+    }
+
+    /** Edit a manual transaction in place; id and list position are preserved. */
+    fun editTransaction(snapshot: LedgerSnapshot, updated: Transaction): LedgerResult<LedgerSnapshot> {
+        val existing = snapshot.transactions.find { it.id == updated.id }
+            ?: return LedgerResult.Err(ValidationError("Transaction not found"))
+        if (existing.linkedDebtId != null || existing.linkedPaymentId != null ||
+            updated.linkedDebtId != null || updated.linkedPaymentId != null
+        ) {
+            return LedgerResult.Err(ValidationError("Linked debt transactions cannot be edited directly"))
+        }
+        if (updated.amount <= 0L) return LedgerResult.Err(ValidationError("Amount must be greater than zero"))
+        if (updated.category.isBlank()) return LedgerResult.Err(ValidationError("Category cannot be blank"))
+        val source = snapshot.vaults.find { it.id == updated.vaultId }
+            ?: return LedgerResult.Err(ValidationError("Source vault not found"))
+        // Correcting a transaction already on an archived vault stays allowed;
+        // moving one onto an archived vault is a new posting and is blocked.
+        if (source.archived && updated.vaultId != existing.vaultId) {
+            return LedgerResult.Err(ValidationError("Cannot record transaction on archived vault"))
+        }
+        if (updated.kind == TransactionKind.TRANSFER) {
+            val targetId = updated.targetVaultId
+                ?: return LedgerResult.Err(ValidationError("Transfer requires target vault"))
+            if (targetId == updated.vaultId) return LedgerResult.Err(ValidationError("Cannot transfer to the same vault"))
+            val target = snapshot.vaults.find { it.id == targetId }
+                ?: return LedgerResult.Err(ValidationError("Target vault not found"))
+            if (target.archived && targetId != existing.targetVaultId) {
+                return LedgerResult.Err(ValidationError("Cannot transfer to archived vault"))
+            }
+        } else if (updated.targetVaultId != null) {
+            return LedgerResult.Err(ValidationError("Non-transfer transaction cannot have target vault"))
+        }
+        val txs = snapshot.transactions.map { if (it.id == updated.id) updated else it }
+        return checked(snapshot.copy(transactions = txs))
+    }
+
+    fun addTransaction(snapshot: LedgerSnapshot, tx: Transaction): LedgerResult<LedgerSnapshot> =
+        addTransactionInternal(snapshot, tx, allowArchivedSource = false)
+
+    // Debt settlement may use an archived vault: archiving blocks new
+    // discretionary transactions, but must never lock an existing debt
+    // whose only vault was archived. Inception/manual txs stay blocked.
+    private fun addTransactionInternal(
+        snapshot: LedgerSnapshot,
+        tx: Transaction,
+        allowArchivedSource: Boolean
+    ): LedgerResult<LedgerSnapshot> {
         if (tx.id.isBlank()) return LedgerResult.Err(ValidationError("Transaction ID cannot be blank"))
         if (tx.amount <= 0L) return LedgerResult.Err(ValidationError("Amount must be greater than zero"))
         if (tx.category.isBlank()) return LedgerResult.Err(ValidationError("Category cannot be blank"))
         if (snapshot.transactions.any { it.id == tx.id }) return LedgerResult.Err(ValidationError("Duplicate transaction ID"))
         val source = snapshot.vaults.find { it.id == tx.vaultId }
             ?: return LedgerResult.Err(ValidationError("Source vault not found"))
-        if (source.archived) return LedgerResult.Err(ValidationError("Cannot record transaction on archived vault"))
+        if (source.archived && !allowArchivedSource) return LedgerResult.Err(ValidationError("Cannot record transaction on archived vault"))
         if (tx.kind == TransactionKind.TRANSFER) {
             val targetId = tx.targetVaultId
                 ?: return LedgerResult.Err(ValidationError("Transfer requires target vault"))
@@ -48,8 +112,47 @@ object LedgerEngine {
         if (tx.linkedPaymentId != null && snapshot.payments.none { it.id == tx.linkedPaymentId }) {
             return LedgerResult.Err(ValidationError("Linked payment not found"))
         }
-        return LedgerResult.Ok(snapshot.copy(transactions = snapshot.transactions + tx))
+        return checked(snapshot.copy(transactions = snapshot.transactions + tx))
     }
+
+    fun addTransactions(
+        snapshot: LedgerSnapshot,
+        txs: List<Transaction>
+    ): LedgerResult<LedgerSnapshot> {
+        if (txs.isEmpty()) return checked(snapshot)
+        val ids = HashSet<String>(snapshot.transactions.size + txs.size)
+        for (tx in snapshot.transactions) ids.add(tx.id)
+        val vaultsById = snapshot.vaults.associateBy { it.id }
+        val debtIds = snapshot.debts.mapTo(HashSet()) { it.id }
+        val paymentIds = snapshot.payments.mapTo(HashSet()) { it.id }
+        for (tx in txs) {
+            if (tx.id.isBlank()) return LedgerResult.Err(ValidationError("Transaction ID cannot be blank"))
+            if (tx.amount <= 0L) return LedgerResult.Err(ValidationError("Amount must be greater than zero"))
+            if (tx.category.isBlank()) return LedgerResult.Err(ValidationError("Category cannot be blank"))
+            if (!ids.add(tx.id)) return LedgerResult.Err(ValidationError("Duplicate transaction ID"))
+            val source = vaultsById[tx.vaultId]
+                ?: return LedgerResult.Err(ValidationError("Source vault not found"))
+            if (source.archived) return LedgerResult.Err(ValidationError("Cannot record transaction on archived vault"))
+            if (tx.kind == TransactionKind.TRANSFER) {
+                val targetId = tx.targetVaultId
+                    ?: return LedgerResult.Err(ValidationError("Transfer requires target vault"))
+                if (targetId == tx.vaultId) return LedgerResult.Err(ValidationError("Cannot transfer to the same vault"))
+                val target = vaultsById[targetId]
+                    ?: return LedgerResult.Err(ValidationError("Target vault not found"))
+                if (target.archived) return LedgerResult.Err(ValidationError("Cannot transfer to archived vault"))
+            } else if (tx.targetVaultId != null) {
+                return LedgerResult.Err(ValidationError("Non-transfer transaction cannot have target vault"))
+            }
+            if (tx.linkedDebtId != null && tx.linkedDebtId !in debtIds) {
+                return LedgerResult.Err(ValidationError("Linked debt not found"))
+            }
+            if (tx.linkedPaymentId != null && tx.linkedPaymentId !in paymentIds) {
+                return LedgerResult.Err(ValidationError("Linked payment not found"))
+            }
+        }
+        return checked(snapshot.copy(transactions = snapshot.transactions + txs))
+    }
+
 
     fun deleteTransaction(snapshot: LedgerSnapshot, txId: String): LedgerResult<LedgerSnapshot> {
         val target = snapshot.transactions.find { it.id == txId }
@@ -60,17 +163,24 @@ object LedgerEngine {
         if (target.linkedDebtId != null) {
             return LedgerResult.Err(ValidationError("Delete the linked debt record instead"))
         }
-        return LedgerResult.Ok(snapshot.copy(transactions = snapshot.transactions.filterNot { it.id == txId }))
+        return checked(snapshot.copy(transactions = snapshot.transactions.filterNot { it.id == txId }))
     }
 
-    fun upsertDailyNote(snapshot: LedgerSnapshot, dateEpochDay: Long, rawContent: String): LedgerSnapshot {
+    fun upsertDailyNote(
+        snapshot: LedgerSnapshot,
+        dateEpochDay: Long,
+        rawContent: String
+    ): LedgerResult<LedgerSnapshot> {
         val trimmed = rawContent.trim()
         val others = snapshot.notes.filterNot { it.dateEpochDay == dateEpochDay }
-        return if (trimmed.isEmpty()) {
+        val next = if (trimmed.isEmpty()) {
             snapshot.copy(notes = others)
         } else {
             snapshot.copy(notes = others + DailyNote(dateEpochDay, trimmed))
         }
+        // Same gate as every other mutation: never persist a snapshot that
+        // violates invariants just because only a note changed.
+        return checked(next)
     }
 
     fun addDebt(snapshot: LedgerSnapshot, debt: Debt): LedgerResult<LedgerSnapshot> {
@@ -78,6 +188,9 @@ object LedgerEngine {
         if (debt.counterparty.isBlank()) return LedgerResult.Err(ValidationError("Counterparty cannot be blank"))
         if (debt.principalAmount <= 0L) return LedgerResult.Err(ValidationError("Principal must be greater than zero"))
         if (snapshot.debts.any { it.id == debt.id }) return LedgerResult.Err(ValidationError("Duplicate debt ID"))
+        if (debt.dueEpochDay != null && debt.dueEpochDay < debt.createdEpochDay) {
+            return LedgerResult.Err(ValidationError("Debt due date cannot precede creation date"))
+        }
         var next = snapshot.copy(debts = snapshot.debts + debt)
         if (debt.linkedVaultId != null) {
             val txKind = if (debt.direction == DebtDirection.OWE) TransactionKind.INCOME else TransactionKind.EXPENSE
@@ -96,7 +209,7 @@ object LedgerEngine {
                 is LedgerResult.Err -> return res
             }
         }
-        return LedgerResult.Ok(next)
+        return checked(next)
     }
 
     fun addDebtPayment(snapshot: LedgerSnapshot, payment: DebtPayment): LedgerResult<LedgerSnapshot> {
@@ -105,8 +218,14 @@ object LedgerEngine {
         if (snapshot.payments.any { it.id == payment.id }) return LedgerResult.Err(ValidationError("Duplicate payment ID"))
         val summary = debtSummary(snapshot, payment.debtId, payment.dateEpochDay)
             ?: return LedgerResult.Err(ValidationError("Debt not found"))
+        if (payment.dateEpochDay < summary.debt.createdEpochDay) {
+            return LedgerResult.Err(ValidationError("Payment date cannot precede debt creation date"))
+        }
         if (summary.isSettled) return LedgerResult.Err(ValidationError("Debt is already settled"))
         if (payment.amount > summary.remaining) return LedgerResult.Err(ValidationError("Payment exceeds remaining balance"))
+        if (summary.debt.linkedVaultId != null && payment.vaultId == null) {
+            return LedgerResult.Err(ValidationError("Payment on a vault-linked debt requires a vault"))
+        }
         var next = snapshot.copy(payments = snapshot.payments + payment)
         if (payment.vaultId != null) {
             val txKind = if (summary.debt.direction == DebtDirection.OWE) TransactionKind.EXPENSE else TransactionKind.INCOME
@@ -121,17 +240,17 @@ object LedgerEngine {
                 linkedDebtId = summary.debt.id,
                 linkedPaymentId = payment.id
             )
-            when (val res = addTransaction(next, tx)) {
+            when (val res = addTransactionInternal(next, tx, allowArchivedSource = true)) {
                 is LedgerResult.Ok -> next = res.value
                 is LedgerResult.Err -> return res
             }
         }
-        return LedgerResult.Ok(next)
+        return checked(next)
     }
 
     fun deleteDebtPayment(snapshot: LedgerSnapshot, paymentId: String): LedgerResult<LedgerSnapshot> {
         if (snapshot.payments.none { it.id == paymentId }) return LedgerResult.Err(ValidationError("Payment not found"))
-        return LedgerResult.Ok(
+        return checked(
             snapshot.copy(
                 payments = snapshot.payments.filterNot { it.id == paymentId },
                 transactions = snapshot.transactions.filterNot { it.linkedPaymentId == paymentId }
@@ -141,7 +260,7 @@ object LedgerEngine {
 
     fun deleteDebt(snapshot: LedgerSnapshot, debtId: String): LedgerResult<LedgerSnapshot> {
         if (snapshot.debts.none { it.id == debtId }) return LedgerResult.Err(ValidationError("Debt not found"))
-        return LedgerResult.Ok(
+        return checked(
             snapshot.copy(
                 debts = snapshot.debts.filterNot { it.id == debtId },
                 payments = snapshot.payments.filterNot { it.debtId == debtId },
