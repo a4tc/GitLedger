@@ -63,7 +63,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gitledger.app.domain.BranchConnectorStyle
+import com.gitledger.app.domain.BranchSideMetric
+import com.gitledger.app.domain.BranchesLoadMode
 import com.gitledger.app.domain.BranchesWidgetConfig
+import com.gitledger.app.domain.GitDiffBorderStyle
+import com.gitledger.app.domain.GitDiffDisplayFormat
+import com.gitledger.app.domain.GitDiffLoadMode
+import com.gitledger.app.domain.GitDiffValueMode
+import com.gitledger.app.domain.HeatmapIntensityStyle
 import com.gitledger.app.domain.Formatters
 import com.gitledger.app.domain.GitDiffWidgetConfig
 import com.gitledger.app.domain.HeatmapLoadMode
@@ -370,6 +378,7 @@ fun SummaryWidgetCompareGrid(
         CompareCell(label = "3. Git Diff — Expand from Baseline") {
             GitDiffWidget(
                 diff = config.gitDiff,
+                loadMode = config.motion.gitDiffLoadMode,
                 colorMode = config.colorMode,
                 transactions = transactions,
                 todayEpochDay = todayEpochDay,
@@ -385,6 +394,7 @@ fun SummaryWidgetCompareGrid(
         CompareCell(label = "4. Branches — Branch Draw") {
             BranchesWidget(
                 branches = config.branches,
+                loadMode = config.motion.branchesLoadMode,
                 snapshot = snapshot,
                 transactions = transactions,
                 vaultBalances = vaultBalances,
@@ -463,6 +473,7 @@ private fun ActiveSummaryWidget(
         )
         SummaryWidgetType.GIT_DIFF -> GitDiffWidget(
             diff = config.gitDiff,
+            loadMode = config.motion.gitDiffLoadMode,
             colorMode = config.colorMode,
             transactions = transactions,
             todayEpochDay = todayEpochDay,
@@ -476,6 +487,7 @@ private fun ActiveSummaryWidget(
         )
         SummaryWidgetType.BRANCHES -> BranchesWidget(
             branches = config.branches,
+            loadMode = config.motion.branchesLoadMode,
             snapshot = snapshot,
             transactions = transactions,
             vaultBalances = vaultBalances,
@@ -1015,31 +1027,40 @@ private fun HeatmapWidget(
     simulationOverride: SimulationDataOverride?,
     labPalette: MotionLabPalette
 ) {
+    val totalCells = (heatmap.weeksCount * 7).coerceIn(28, 84)
     val cols = if (layoutMode == WidgetLayoutMode.FULL) 14 else 8
-    val rows = 56 / cols
-    val levels = remember(transactions, todayEpochDay, heatmap.metricSource, isSimulation, simulationOverride) {
-        if (isSimulation) {
-            simulationOverride?.heatmapLevels ?: InitialHeatmapLevels
+    val rows = (totalCells + cols - 1) / cols
+    val hmPalette = remember(colorMode, heatmap.intensityStyle, labPalette) {
+        if (heatmap.intensityStyle == HeatmapIntensityStyle.GIT_GREEN) {
+            paletteFor(WidgetColorMode.GIT_ACCENT)
         } else {
-            buildLiveHeatmapLevels(transactions, todayEpochDay, heatmap.metricSource)
+            labPalette
         }
     }
-    var prevLevels by remember { mutableStateOf(levels) }
-    var lastLevels by remember { mutableStateOf(levels) }
+    val levels = remember(transactions, todayEpochDay, heatmap.metricSource, totalCells, isSimulation, simulationOverride) {
+        if (isSimulation) {
+            val base = simulationOverride?.heatmapLevels ?: InitialHeatmapLevels
+            IntArray(totalCells) { base[it % base.size] }
+        } else {
+            buildLiveHeatmapLevels(transactions, todayEpochDay, heatmap.metricSource, totalCells)
+        }
+    }
+    var prevLevels by remember(totalCells) { mutableStateOf(levels) }
+    var lastLevels by remember(totalCells) { mutableStateOf(levels) }
     var isCrossfade by remember { mutableStateOf(false) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
-    var shuffleRanks by remember { mutableStateOf(IntArray(56) { it }) }
+    var shuffleRanks by remember(totalCells) { mutableStateOf(IntArray(totalCells) { it }) }
 
     val totalWaveMs = when (loadMode) {
-        HeatmapLoadMode.RANDOM_WAVE -> (55 * 10) + 260
+        HeatmapLoadMode.RANDOM_WAVE -> ((totalCells - 1).coerceAtLeast(0) * 10) + 260
         HeatmapLoadMode.DIAGONAL_WAVE -> ((rows - 1 + cols - 1) * 12) + 260
         HeatmapLoadMode.NONE -> 0
     }
     val instantMode = reducedMotion || loadMode == HeatmapLoadMode.NONE
-    val waveClock = remember { Animatable(if (instantMode) totalWaveMs.toFloat() else 0f) }
+    val waveClock = remember(totalWaveMs) { Animatable(if (instantMode) totalWaveMs.toFloat() else 0f) }
     val crossfadeClock = remember { Animatable(1f) }
 
-    val loadKey = "$layoutMode-$hasData-$isSimulation-$loadMode-$replayTrigger"
+    val loadKey = "$layoutMode-$hasData-$isSimulation-$loadMode-$totalCells-$replayTrigger"
     LaunchedEffect(loadKey, reducedMotion) {
         if (instantMode) {
             prevLevels = levels
@@ -1051,7 +1072,7 @@ private fun HeatmapWidget(
             return@LaunchedEffect
         }
         if (loadMode == HeatmapLoadMode.RANDOM_WAVE) {
-            shuffleRanks = buildRandomCellRanks(56, System.nanoTime())
+            shuffleRanks = buildRandomCellRanks(totalCells, System.nanoTime())
         }
         isCrossfade = false
         prevLevels = levels
@@ -1062,7 +1083,7 @@ private fun HeatmapWidget(
     }
 
     val levelsHash = remember(levels) { levels.contentHashCode() }
-    LaunchedEffect(levelsHash, colorMode) {
+    LaunchedEffect(levelsHash, colorMode, heatmap.intensityStyle) {
         if (!hasLoadedOnce) return@LaunchedEffect
         if (reducedMotion) {
             prevLevels = levels
@@ -1070,22 +1091,23 @@ private fun HeatmapWidget(
             crossfadeClock.snapTo(1f)
             return@LaunchedEffect
         }
-        prevLevels = lastLevels
+        prevLevels = if (lastLevels.size == levels.size) lastLevels else levels
         lastLevels = levels
         isCrossfade = true
         crossfadeClock.snapTo(0f)
         crossfadeClock.animateTo(1f, tween(durationMillis = 300, easing = StandardCubic))
     }
 
-    val cellSizeDp = 14.dp
-    val gapDp = 3.dp
+    val cellSizeDp = heatmap.cellSize.dp
+    val gapDp = heatmap.cellGap.dp
+    val cornerDp = heatmap.cellCornerRadius.dp
     val totalW = cellSizeDp * cols + gapDp * (cols - 1)
     val totalH = cellSizeDp * rows + gapDp * (rows - 1)
 
     Column {
         if (heatmap.showLabels) {
             Text(
-                text = "aktivitas commit · 8 minggu",
+                text = "aktivitas commit · ${heatmap.weeksCount} minggu",
                 color = Zinc500,
                 fontSize = 8.5.sp,
                 fontFamily = FontFamily.Monospace
@@ -1100,16 +1122,16 @@ private fun HeatmapWidget(
                     val cellPx = cellSizeDp.toPx()
                     val gapPx = gapDp.toPx()
                     val stepPx = cellPx + gapPx
-                    val radius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                    val radius = CornerRadius(cornerDp.toPx(), cornerDp.toPx())
                     val borderStroke = Stroke(width = 1.dp.toPx())
                     val cellSize = Size(cellPx, cellPx)
                     onDrawBehind {
                         val elapsedMs = waveClock.value
                         val fadeT = crossfadeClock.value.coerceIn(0f, 1f)
-                        for (idx in 0 until 56) {
+                        for (idx in 0 until totalCells) {
                             val r = idx / cols
                             val c = idx % cols
-                            val delayMs = if (loadMode == HeatmapLoadMode.RANDOM_WAVE) {
+                            val delayMs = if (loadMode == HeatmapLoadMode.RANDOM_WAVE && idx < shuffleRanks.size) {
                                 shuffleRanks[idx] * 10f
                             } else {
                                 (r + c) * 12f
@@ -1117,10 +1139,10 @@ private fun HeatmapWidget(
                             val localT = ((elapsedMs - delayMs) / 260f).coerceIn(0f, 1f)
                             val waveAlpha = if (isCrossfade || instantMode) 1f else StandardCubic.transform(localT)
                             val targetLvl = if (hasData) levels[idx].coerceIn(0, 4) else 0
-                            val targetColor = if (hasData) labPalette.hmLevels[targetLvl] else labPalette.dimHm
-                            val drawColor = if (isCrossfade && hasData) {
+                            val targetColor = if (hasData) hmPalette.hmLevels[targetLvl] else hmPalette.dimHm
+                            val drawColor = if (isCrossfade && hasData && idx < prevLevels.size) {
                                 val oldLvl = prevLevels[idx].coerceIn(0, 4)
-                                val oldColor = labPalette.hmLevels[oldLvl]
+                                val oldColor = hmPalette.hmLevels[oldLvl]
                                 androidx.compose.ui.graphics.lerp(oldColor, targetColor, fadeT)
                             } else {
                                 targetColor
@@ -1148,7 +1170,7 @@ private fun HeatmapWidget(
         if (heatmap.showLabels) {
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "56 hari terakhir",
+                text = "$totalCells hari terakhir",
                 color = Zinc600,
                 fontSize = 8.sp,
                 fontFamily = FontFamily.Monospace
@@ -1160,6 +1182,7 @@ private fun HeatmapWidget(
 @Composable
 private fun GitDiffWidget(
     diff: GitDiffWidgetConfig,
+    loadMode: GitDiffLoadMode,
     colorMode: WidgetColorMode,
     transactions: List<Transaction>,
     todayEpochDay: Long,
@@ -1215,14 +1238,15 @@ private fun GitDiffWidget(
         label = "diffNegColor"
     )
 
-    val loadClock = remember { Animatable(if (reducedMotion) durationMs.toFloat() else 0f) }
-    val inFracAnim = remember { Animatable(if (reducedMotion) targetInFrac else 0f) }
-    val outFracAnim = remember { Animatable(if (reducedMotion) targetOutFrac else 0f) }
+    val instantMode = reducedMotion || loadMode == GitDiffLoadMode.NONE
+    val loadClock = remember { Animatable(if (instantMode) durationMs.toFloat() else 0f) }
+    val inFracAnim = remember { Animatable(if (instantMode) targetInFrac else 0f) }
+    val outFracAnim = remember { Animatable(if (instantMode) targetOutFrac else 0f) }
     var hasLoadedOnce by remember { mutableStateOf(false) }
 
-    val loadKey = "$hasData-$isSimulation-$replayTrigger"
+    val loadKey = "$hasData-$isSimulation-$loadMode-$replayTrigger"
     LaunchedEffect(loadKey, reducedMotion) {
-        if (reducedMotion) {
+        if (instantMode) {
             loadClock.snapTo(durationMs.toFloat())
             inFracAnim.snapTo(targetInFrac)
             outFracAnim.snapTo(targetOutFrac)
@@ -1263,11 +1287,13 @@ private fun GitDiffWidget(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val inPrimary = if (diff.valueMode == GitDiffValueMode.PERCENTAGE) "$targetInPct%" else Formatters.rupiah(inflow)
+            val inSecondary = if (diff.valueMode == GitDiffValueMode.PERCENTAGE) Formatters.rupiah(inflow) else "$targetInPct%"
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Text(text = if (diff.showPrefixSymbols) "+ " else "", color = posColor, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, style = MonoTabular)
-                Text(text = Formatters.rupiah(inflow), color = Zinc200, fontSize = 10.5.sp, style = MonoTabular, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text = inPrimary, color = Zinc200, fontSize = 10.5.sp, style = MonoTabular, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(text = "$targetInPct%", color = Zinc500, fontSize = 9.sp, style = MonoTabular)
+            Text(text = inSecondary, color = Zinc500, fontSize = 9.sp, style = MonoTabular)
         }
         Spacer(Modifier.height(4.dp))
         Row(
@@ -1275,59 +1301,65 @@ private fun GitDiffWidget(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val outPrimary = if (diff.valueMode == GitDiffValueMode.PERCENTAGE) "$targetOutPct%" else Formatters.rupiah(outflow)
+            val outSecondary = if (diff.valueMode == GitDiffValueMode.PERCENTAGE) Formatters.rupiah(outflow) else "$targetOutPct%"
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                 Text(text = if (diff.showPrefixSymbols) "- " else "", color = negColor, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, style = MonoTabular)
-                Text(text = Formatters.rupiah(outflow), color = Zinc400, fontSize = 10.5.sp, style = MonoTabular, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text = outPrimary, color = Zinc400, fontSize = 10.5.sp, style = MonoTabular, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(text = "$targetOutPct%", color = Zinc600, fontSize = 9.sp, style = MonoTabular)
+            Text(text = outSecondary, color = Zinc600, fontSize = 9.sp, style = MonoTabular)
         }
-        Spacer(Modifier.height(8.dp))
-        Spacer(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .drawWithCache {
-                    val gap = 2.dp.toPx()
-                    onDrawBehind {
-                        drawRect(color = TrackBgColor, size = size)
-                        val curIn = if (hasLoadedOnce) {
-                            inFracAnim.value
-                        } else {
-                            val t = StandardCubic.transform((loadClock.value / durationMs.toFloat()).coerceIn(0f, 1f))
-                            targetInFrac * t
-                        }
-                        val curOut = if (hasLoadedOnce) {
-                            outFracAnim.value
-                        } else {
-                            val t = StandardCubic.transform((loadClock.value / durationMs.toFloat()).coerceIn(0f, 1f))
-                            targetOutFrac * t
-                        }
-                        val usableW = (size.width - gap).coerceAtLeast(0f)
-                        val inW = usableW * curIn.coerceIn(0f, 1f)
-                        val outW = usableW * curOut.coerceIn(0f, 1f)
-                        if (inW > 0f) {
-                            drawRect(color = posColor, topLeft = Offset.Zero, size = Size(inW, size.height))
-                        }
-                        if (outW > 0f) {
-                            val outX = if (inW > 0f) inW + gap else 0f
-                            drawRect(color = negColor, topLeft = Offset(outX, 0f), size = Size(outW, size.height))
+        if (diff.displayFormat == GitDiffDisplayFormat.PROPORTIONAL_BAR) {
+            Spacer(Modifier.height(8.dp))
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .drawWithCache {
+                        val gap = 2.dp.toPx()
+                        onDrawBehind {
+                            drawRect(color = TrackBgColor, size = size)
+                            val curIn = if (hasLoadedOnce) {
+                                inFracAnim.value
+                            } else {
+                                val t = StandardCubic.transform((loadClock.value / durationMs.toFloat()).coerceIn(0f, 1f))
+                                targetInFrac * t
+                            }
+                            val curOut = if (hasLoadedOnce) {
+                                outFracAnim.value
+                            } else {
+                                val t = StandardCubic.transform((loadClock.value / durationMs.toFloat()).coerceIn(0f, 1f))
+                                targetOutFrac * t
+                            }
+                            val usableW = (size.width - gap).coerceAtLeast(0f)
+                            val inW = usableW * curIn.coerceIn(0f, 1f)
+                            val outW = usableW * curOut.coerceIn(0f, 1f)
+                            if (inW > 0f) {
+                                drawRect(color = posColor, topLeft = Offset.Zero, size = Size(inW, size.height))
+                            }
+                            if (outW > 0f) {
+                                val outX = if (inW > 0f) inW + gap else 0f
+                                drawRect(color = negColor, topLeft = Offset(outX, 0f), size = Size(outW, size.height))
+                            }
                         }
                     }
-                }
-        )
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(1.dp)
-                .graphicsLayer {
-                    val hlDur = (durationMs * 0.8f).roundToInt().coerceAtLeast(1)
-                    val t = if (reducedMotion || hasLoadedOnce) 1f else StandardCubic.transform((loadClock.value / hlDur.toFloat()).coerceIn(0f, 1f))
-                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                    scaleX = t
-                }
-                .background(Hairline16)
-        )
+            )
+        }
+        if (diff.borderStyle == GitDiffBorderStyle.HAIRLINE) {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .graphicsLayer {
+                        val hlDur = (durationMs * 0.8f).roundToInt().coerceAtLeast(1)
+                        val t = if (instantMode || hasLoadedOnce) 1f else StandardCubic.transform((loadClock.value / hlDur.toFloat()).coerceIn(0f, 1f))
+                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                        scaleX = t
+                    }
+                    .background(Hairline16)
+            )
+        }
         if (diff.showNetDelta) {
             Spacer(Modifier.height(6.dp))
             Text(
@@ -1343,6 +1375,7 @@ private fun GitDiffWidget(
 @Composable
 private fun BranchesWidget(
     branches: BranchesWidgetConfig,
+    loadMode: BranchesLoadMode,
     snapshot: LedgerSnapshot,
     transactions: List<Transaction>,
     vaultBalances: Map<String, Long>,
@@ -1381,11 +1414,14 @@ private fun BranchesWidget(
     val totalHeight = rowHeight * rows.size
     val spineDurMs = (durationMs * 0.55f).roundToInt().coerceAtLeast(1)
     val totalDrawMs = max(spineDurMs, 200 + (rows.size * 2 - 1).coerceAtLeast(0) * 40 + 220)
-    val drawClock = remember { Animatable(if (reducedMotion) totalDrawMs.toFloat() else 0f) }
+    val instantMode = reducedMotion || loadMode == BranchesLoadMode.NONE
+    val totalBalance = remember(rows) { rows.sumOf { abs(it.balance) }.coerceAtLeast(1L) }
+    val showTree = branches.connectorStyle == BranchConnectorStyle.TREE
+    val drawClock = remember { Animatable(if (instantMode) totalDrawMs.toFloat() else 0f) }
 
-    val loadKey = "$hasData-$isSimulation-$replayTrigger-${branches.maxBranches}"
+    val loadKey = "$hasData-$isSimulation-$loadMode-$replayTrigger-${branches.maxBranches}"
     LaunchedEffect(loadKey, reducedMotion) {
-        if (reducedMotion) {
+        if (instantMode) {
             drawClock.snapTo(totalDrawMs.toFloat())
             return@LaunchedEffect
         }
@@ -1406,18 +1442,20 @@ private fun BranchesWidget(
                 .fillMaxWidth()
                 .height(totalHeight)
         ) {
-            Box(
-                modifier = Modifier
-                    .padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
-                    .width(1.dp)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        val t = if (reducedMotion) 1f else StandardCubic.transform((drawClock.value / spineDurMs.toFloat()).coerceIn(0f, 1f))
-                        transformOrigin = TransformOrigin(0.5f, 0f)
-                        scaleY = t
-                    }
-                    .background(SpineColor)
-            )
+            if (showTree) {
+                Box(
+                    modifier = Modifier
+                        .padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            val t = if (instantMode) 1f else StandardCubic.transform((drawClock.value / spineDurMs.toFloat()).coerceIn(0f, 1f))
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                            scaleY = t
+                        }
+                        .background(SpineColor)
+                )
+            }
             rows.forEachIndexed { idx, row ->
                 key(row.id) {
                     val targetY by animateDpAsState(
@@ -1437,20 +1475,22 @@ private fun BranchesWidget(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .padding(start = 4.dp)
-                                    .width(12.dp)
-                                    .height(1.dp)
-                                    .graphicsLayer {
-                                        val delay = 120f + idx * 75f
-                                        val t = if (reducedMotion) 1f else StandardCubic.transform(((drawClock.value - delay) / 240f).coerceIn(0f, 1f))
-                                        transformOrigin = TransformOrigin(0f, 0.5f)
-                                        scaleX = t
-                                    }
-                                    .background(SpineColor)
-                            )
-                            Spacer(Modifier.width(6.dp))
+                            if (showTree) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(start = 4.dp)
+                                        .width(12.dp)
+                                        .height(1.dp)
+                                        .graphicsLayer {
+                                            val delay = 120f + idx * 75f
+                                            val t = if (instantMode) 1f else StandardCubic.transform(((drawClock.value - delay) / 240f).coerceIn(0f, 1f))
+                                            transformOrigin = TransformOrigin(0f, 0.5f)
+                                            scaleX = t
+                                        }
+                                        .background(SpineColor)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(6.dp)
@@ -1468,19 +1508,27 @@ private fun BranchesWidget(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.graphicsLayer {
                                     val delay = 200f + (idx * 2) * 40f
-                                    alpha = if (reducedMotion) 1f else StandardCubic.transform(((drawClock.value - delay) / 220f).coerceIn(0f, 1f))
+                                    alpha = if (instantMode) 1f else StandardCubic.transform(((drawClock.value - delay) / 220f).coerceIn(0f, 1f))
                                 }
                             )
                         }
+                        val metricText = when (branches.sideMetric) {
+                            BranchSideMetric.BALANCE -> if (row.isMain && !hasData) "Rp 0,00" else Formatters.rupiah(row.balance)
+                            BranchSideMetric.PERCENTAGE -> if (!hasData) "0%" else "${((abs(row.balance).toDouble() / totalBalance.toDouble()) * 100.0).roundToInt()}%"
+                            BranchSideMetric.COMMIT_COUNT -> {
+                                val count = if (!hasData) 0 else if (isSimulation) (idx + 2) * 2 else transactions.count { it.vaultId == row.id || it.targetVaultId == row.id }
+                                "$count commit"
+                            }
+                        }
                         Text(
-                            text = if (row.isMain && !hasData) "Rp 0,00" else Formatters.rupiah(row.balance),
+                            text = metricText,
                             color = Zinc400,
                             fontSize = 10.sp,
                             style = MonoTabular,
                             maxLines = 1,
                             modifier = Modifier.graphicsLayer {
                                 val delay = 200f + (idx * 2 + 1) * 40f
-                                alpha = if (reducedMotion) 1f else StandardCubic.transform(((drawClock.value - delay) / 220f).coerceIn(0f, 1f))
+                                alpha = if (instantMode) 1f else StandardCubic.transform(((drawClock.value - delay) / 220f).coerceIn(0f, 1f))
                             }
                         )
                     }
@@ -1561,10 +1609,11 @@ private fun resampleFloatArray(src: FloatArray, targetCount: Int): FloatArray {
 private fun buildLiveHeatmapLevels(
     transactions: List<Transaction>,
     todayEpochDay: Long,
-    metricSource: HeatmapMetricSource
+    metricSource: HeatmapMetricSource,
+    totalCells: Int = 56
 ): IntArray {
-    val startDay = todayEpochDay - 55L
-    val totals = LongArray(56)
+    val startDay = todayEpochDay - (totalCells - 1).toLong()
+    val totals = LongArray(totalCells)
     var maxVal = 1L
     for (i in transactions.indices) {
         val tx = transactions[i]
