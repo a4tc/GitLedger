@@ -9,6 +9,12 @@ import com.gitledger.app.domain.SummaryWidgetConfigCodec
 import com.gitledger.app.domain.SummaryWidgetType
 import com.gitledger.app.domain.WidgetColorMode
 import com.gitledger.app.domain.WidgetEmptyStateMode
+import com.gitledger.app.domain.BranchesLoadMode
+import com.gitledger.app.domain.GitDiffLoadMode
+import com.gitledger.app.domain.HeatmapLoadMode
+import com.gitledger.app.domain.SparklineLoadMode
+import com.gitledger.app.domain.SummaryMotionConfig
+import com.gitledger.app.domain.WidgetIdleMode
 import com.gitledger.app.domain.WidgetLayoutMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -120,5 +126,46 @@ class SummaryWidgetConfigTest {
         assertEquals(100, raw.sparkline.areaOpacity)
         assertEquals(7, raw.sparkline.pointsCount)
         assertEquals("#f4f4f5", raw.sparkline.colorHex)
+    }
+
+    @Test
+    fun motionConfigDefaultsAndRoundTrip() {
+        val def = SummaryWidgetConfig.default().motion
+        assertEquals(SparklineLoadMode.COMMIT_DRAW, def.loadMode)
+        assertEquals(SparklineLoadMode.SPRING_MORPH, def.updateMode)
+        assertEquals(WidgetIdleMode.NONE, def.idleMode)
+        assertEquals(480, def.durationMs)
+        assertEquals("cubic-bezier(0.22, 1, 0.36, 1)", def.easing)
+        assertTrue(def.counterRoll)
+        assertTrue(def.calendarGlide)
+        assertTrue(def.insertFlash)
+        assertEquals(HeatmapLoadMode.DIAGONAL_WAVE, def.heatmapLoadMode)
+        assertEquals(GitDiffLoadMode.EXPAND_BASELINE, def.gitDiffLoadMode)
+        assertEquals(BranchesLoadMode.BRANCH_DRAW, def.branchesLoadMode)
+
+        val custom = SummaryWidgetConfig.default().copy(
+            motion = SummaryMotionConfig(
+                loadMode = SparklineLoadMode.SCANLINE_REVEAL,
+                updateMode = SparklineLoadMode.COMMIT_DRAW,
+                idleMode = WidgetIdleMode.HEAD_PULSE,
+                durationMs = 2000,
+                counterRoll = false,
+                calendarGlide = false,
+                insertFlash = false,
+                heatmapLoadMode = HeatmapLoadMode.RANDOM_WAVE
+            )
+        )
+        val encoded = SummaryWidgetConfigCodec.encode(custom)
+        val decoded = SummaryWidgetConfigCodec.decode(encoded)
+        assertTrue(decoded is LedgerResult.Ok)
+        val roundTripped = (decoded as LedgerResult.Ok).value.motion
+        assertEquals(SparklineLoadMode.SCANLINE_REVEAL, roundTripped.loadMode)
+        assertEquals(SparklineLoadMode.COMMIT_DRAW, roundTripped.updateMode)
+        assertEquals(WidgetIdleMode.HEAD_PULSE, roundTripped.idleMode)
+        assertEquals(900, roundTripped.durationMs)
+        assertEquals(false, roundTripped.counterRoll)
+        assertEquals(false, roundTripped.calendarGlide)
+        assertEquals(false, roundTripped.insertFlash)
+        assertEquals(HeatmapLoadMode.RANDOM_WAVE, roundTripped.heatmapLoadMode)
     }
 }

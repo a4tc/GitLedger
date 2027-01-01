@@ -71,6 +71,10 @@ fun MonthTimelineStrip(
     onSelectDay: (Long) -> Unit,
     onShiftMonth: (Int) -> Unit,
     onOpenDebts: () -> Unit,
+    calendarGlide: Boolean = true,
+    calendarGlideDampingRatio: Float = 0.82f,
+    calendarGlideStiffness: Float = 420f,
+    reducedMotion: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val p = LocalGitHubPalette.current
@@ -132,10 +136,11 @@ fun MonthTimelineStrip(
     }
     val animatedRingX by animateFloatAsState(
         targetValue = targetRingX,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = if (calendarGlide && !reducedMotion) {
+            tween(durationMillis = 320, easing = StandardCubic)
+        } else {
+            androidx.compose.animation.core.snap()
+        },
         label = "timelineRingX"
     )
     val selectedHasDebt = selectionInMonth && selectedDay in debtDays
@@ -144,9 +149,17 @@ fun MonthTimelineStrip(
         val selectedDate = LocalDate.ofEpochDay(selectedDay)
         if (selectedDate.year == ym.year && selectedDate.monthValue == ym.monthValue) {
             val target = ((selectedDate.dayOfMonth - 8).coerceAtLeast(0) * cellWidthPx).toInt()
-            scrollState.animateScrollTo(target, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+            if (calendarGlide && !reducedMotion) {
+                scrollState.animateScrollTo(target, tween(durationMillis = 260, easing = FastOutSlowInEasing))
+            } else {
+                scrollState.scrollTo(target)
+            }
         } else {
-            scrollState.animateScrollTo(0, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            if (calendarGlide && !reducedMotion) {
+                scrollState.animateScrollTo(0, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            } else {
+                scrollState.scrollTo(0)
+            }
         }
     }
 

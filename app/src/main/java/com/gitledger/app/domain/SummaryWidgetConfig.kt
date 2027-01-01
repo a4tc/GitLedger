@@ -163,6 +163,70 @@ enum class BranchSideMetric(val wireValue: String, val label: String) {
     }
 }
 
+data class SparklineMotionConfig(
+    val loadMode: SparklineLoadMode = SparklineLoadMode.COMMIT_DRAW,
+    val updateMode: SparklineLoadMode = SparklineLoadMode.SPRING_MORPH,
+    val idleMode: WidgetIdleMode = WidgetIdleMode.NONE,
+    val durationMs: Int = 480,
+    val staggerSegmentMs: Int = 48,
+    val pulseCycleMs: Int = 720,
+    val nodeFadeDelayRatio: Float = 0.65f
+) {
+    fun sanitized(): SparklineMotionConfig = copy(
+        durationMs = durationMs.coerceIn(250, 900),
+        staggerSegmentMs = staggerSegmentMs.coerceIn(0, 200),
+        pulseCycleMs = pulseCycleMs.coerceIn(400, 6000),
+        nodeFadeDelayRatio = nodeFadeDelayRatio.coerceIn(0f, 0.95f)
+    )
+}
+
+data class HeatmapMotionConfig(
+    val loadMode: HeatmapLoadMode = HeatmapLoadMode.DIAGONAL_WAVE,
+    val updateMode: HeatmapUpdateMode = HeatmapUpdateMode.INTENSITY_CROSSFADE,
+    val cellStaggerMs: Int = 12,
+    val loadFadeMs: Int = 260,
+    val crossfadeMs: Int = 300,
+    val scaleEffect: Boolean = false
+) {
+    fun sanitized(): HeatmapMotionConfig = copy(
+        cellStaggerMs = cellStaggerMs.coerceIn(0, 80),
+        loadFadeMs = loadFadeMs.coerceIn(80, 1000),
+        crossfadeMs = crossfadeMs.coerceIn(80, 1000)
+    )
+}
+
+data class GitDiffMotionConfig(
+    val loadMode: GitDiffLoadMode = GitDiffLoadMode.EXPAND_BASELINE,
+    val updateMode: GitDiffUpdateMode = GitDiffUpdateMode.SPLIT_SLIDE_MORPH,
+    val loadDurationMs: Int = 480,
+    val updateDurationMs: Int = 420,
+    val origin: String = "center"
+) {
+    fun sanitized(): GitDiffMotionConfig = copy(
+        loadDurationMs = loadDurationMs.coerceIn(120, 1200),
+        updateDurationMs = updateDurationMs.coerceIn(120, 1200),
+        origin = if (origin == "start" || origin == "center") origin else "center"
+    )
+}
+
+data class BranchesMotionConfig(
+    val loadMode: BranchesLoadMode = BranchesLoadMode.BRANCH_DRAW,
+    val updateMode: BranchesUpdateMode = BranchesUpdateMode.REORDER_GLIDE,
+    val mainLineDurationMs: Int = 264,
+    val branchSweepDurationMs: Int = 240,
+    val branchStaggerMs: Int = 75,
+    val labelFadeDelayMs: Int = 200,
+    val reorderDurationMs: Int = 360
+) {
+    fun sanitized(): BranchesMotionConfig = copy(
+        mainLineDurationMs = mainLineDurationMs.coerceIn(80, 1000),
+        branchSweepDurationMs = branchSweepDurationMs.coerceIn(80, 1000),
+        branchStaggerMs = branchStaggerMs.coerceIn(0, 200),
+        labelFadeDelayMs = labelFadeDelayMs.coerceIn(0, 500),
+        reorderDurationMs = reorderDurationMs.coerceIn(120, 1200)
+    )
+}
+
 data class SparklineWidgetConfig(
     val component: String = "GitLedgerSparkline",
     val widthPct: Int = 100,
@@ -180,6 +244,7 @@ data class SparklineWidgetConfig(
     val showEmptyText: Boolean = true,
     val pointsCount: Int = 7,
     val colorHex: String = "#f4f4f5",
+    val motion: SparklineMotionConfig = SparklineMotionConfig(),
     val samplePoints: List<Int> = DEFAULT_SAMPLE_POINTS
 ) {
     fun sanitized(): SparklineWidgetConfig {
@@ -196,6 +261,7 @@ data class SparklineWidgetConfig(
             areaOpacity = areaOpacity.coerceIn(0, 100),
             pointsCount = safePointsCount,
             colorHex = safeColor,
+            motion = motion.sanitized(),
             samplePoints = safeSamples
         )
     }
@@ -209,10 +275,11 @@ data class HeatmapWidgetConfig(
     val weeksCount: Int = 8,
     val cellSize: Int = 10,
     val cellGap: Int = 3,
-    val cellCornerRadius: Int = 1,
+    val cellCornerRadius: Int = 2,
     val metricSource: HeatmapMetricSource = HeatmapMetricSource.COMMIT_COUNT,
     val showLabels: Boolean = true,
-    val intensityStyle: HeatmapIntensityStyle = HeatmapIntensityStyle.MONOCHROME
+    val intensityStyle: HeatmapIntensityStyle = HeatmapIntensityStyle.MONOCHROME,
+    val motion: HeatmapMotionConfig = HeatmapMotionConfig()
 ) {
     fun sanitized(): HeatmapWidgetConfig {
         val allowedWeeks = setOf(4, 8, 12)
@@ -220,31 +287,161 @@ data class HeatmapWidgetConfig(
             weeksCount = if (weeksCount in allowedWeeks) weeksCount else 8,
             cellSize = cellSize.coerceIn(6, 16),
             cellGap = cellGap.coerceIn(1, 6),
-            cellCornerRadius = cellCornerRadius.coerceIn(0, 4)
+            cellCornerRadius = cellCornerRadius.coerceIn(0, 4),
+            motion = motion.sanitized()
         )
     }
 }
 
 data class GitDiffWidgetConfig(
-    val displayFormat: GitDiffDisplayFormat = GitDiffDisplayFormat.COMPACT,
+    val displayFormat: GitDiffDisplayFormat = GitDiffDisplayFormat.PROPORTIONAL_BAR,
     val valueMode: GitDiffValueMode = GitDiffValueMode.NOMINAL,
     val showPrefixSymbols: Boolean = true,
     val showNetDelta: Boolean = true,
-    val borderStyle: GitDiffBorderStyle = GitDiffBorderStyle.HAIRLINE
+    val borderStyle: GitDiffBorderStyle = GitDiffBorderStyle.HAIRLINE,
+    val motion: GitDiffMotionConfig = GitDiffMotionConfig()
 ) {
-    fun sanitized(): GitDiffWidgetConfig = this
+    fun sanitized(): GitDiffWidgetConfig = copy(motion = motion.sanitized())
 }
 
 data class BranchesWidgetConfig(
     val maxBranches: Int = 3,
     val connectorStyle: BranchConnectorStyle = BranchConnectorStyle.TREE,
     val sideMetric: BranchSideMetric = BranchSideMetric.BALANCE,
-    val includeSubCategories: Boolean = true
+    val includeSubCategories: Boolean = true,
+    val motion: BranchesMotionConfig = BranchesMotionConfig()
 ) {
     fun sanitized(): BranchesWidgetConfig {
         val allowed = setOf(2, 3, 4)
-        return copy(maxBranches = if (maxBranches in allowed) maxBranches else 3)
+        return copy(
+            maxBranches = if (maxBranches in allowed) maxBranches else 3,
+            motion = motion.sanitized()
+        )
     }
+}
+
+enum class SparklineLoadMode(val wireValue: String, val label: String) {
+    COMMIT_DRAW("commitDraw", "Draw"),
+    SIGNAL_PULSE("signalPulse", "Pulse"),
+    SPRING_MORPH("springMorph", "Spring"),
+    STAGGER_SEGMENT("staggerSegment", "Segmen"),
+    SCANLINE_REVEAL("scanlineReveal", "Scan");
+
+    companion object {
+        fun fromWire(value: String?): SparklineLoadMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: COMMIT_DRAW
+    }
+}
+
+enum class WidgetIdleMode(val wireValue: String, val label: String) {
+    NONE("none", "Diam"),
+    HEAD_PULSE("headPulse", "Detak");
+
+    companion object {
+        fun fromWire(value: String?): WidgetIdleMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: NONE
+    }
+}
+
+enum class HeatmapLoadMode(val wireValue: String, val label: String) {
+    DIAGONAL_WAVE("diagonalWave", "Wave"),
+    RANDOM_WAVE("randomWave", "Acak"),
+    NONE("none", "Instan");
+
+    companion object {
+        fun fromWire(value: String?): HeatmapLoadMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: DIAGONAL_WAVE
+    }
+}
+
+enum class HeatmapUpdateMode(val wireValue: String, val label: String) {
+    INTENSITY_CROSSFADE("intensityCrossfade", "Fade"),
+    NONE("none", "Instan");
+
+    companion object {
+        fun fromWire(value: String?): HeatmapUpdateMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: INTENSITY_CROSSFADE
+    }
+}
+
+enum class GitDiffLoadMode(val wireValue: String, val label: String) {
+    EXPAND_BASELINE("expandBaseline", "Expand"),
+    NONE("none", "Instan");
+
+    companion object {
+        fun fromWire(value: String?): GitDiffLoadMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: EXPAND_BASELINE
+    }
+}
+
+enum class GitDiffUpdateMode(val wireValue: String, val label: String) {
+    SPLIT_SLIDE_MORPH("splitSlideMorph", "Slide"),
+    NONE("none", "Instan");
+
+    companion object {
+        fun fromWire(value: String?): GitDiffUpdateMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: SPLIT_SLIDE_MORPH
+    }
+}
+
+enum class BranchesLoadMode(val wireValue: String, val label: String) {
+    BRANCH_DRAW("branchDraw", "Draw"),
+    NONE("none", "Instan");
+
+    companion object {
+        fun fromWire(value: String?): BranchesLoadMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: BRANCH_DRAW
+    }
+}
+
+enum class BranchesUpdateMode(val wireValue: String, val label: String) {
+    REORDER_GLIDE("reorderGlide", "Glide"),
+    NONE("none", "Instan");
+
+    companion object {
+        fun fromWire(value: String?): BranchesUpdateMode =
+            entries.firstOrNull { it.wireValue.equals(value, ignoreCase = true) || it.name.equals(value, ignoreCase = true) }
+                ?: REORDER_GLIDE
+    }
+}
+
+data class SummaryMotionConfig(
+    val respectReducedMotion: Boolean = true,
+    val loadMode: SparklineLoadMode = SparklineLoadMode.COMMIT_DRAW,
+    val updateMode: SparklineLoadMode = SparklineLoadMode.SPRING_MORPH,
+    val idleMode: WidgetIdleMode = WidgetIdleMode.NONE,
+    val durationMs: Int = 480,
+    val easing: String = "cubic-bezier(0.22, 1, 0.36, 1)",
+    val easingBezier: List<Float> = listOf(0.22f, 1.0f, 0.36f, 1.0f),
+    val counterRoll: Boolean = true,
+    val counterRollDurationMs: Int = 400,
+    val calendarGlide: Boolean = true,
+    val calendarGlideDampingRatio: Float = 0.82f,
+    val calendarGlideStiffness: Float = 420f,
+    val insertFlash: Boolean = true,
+    val insertFlashDurationMs: Int = 900,
+    val heatmapLoadMode: HeatmapLoadMode = HeatmapLoadMode.DIAGONAL_WAVE,
+    val heatmapUpdateMode: HeatmapUpdateMode = HeatmapUpdateMode.INTENSITY_CROSSFADE,
+    val gitDiffLoadMode: GitDiffLoadMode = GitDiffLoadMode.EXPAND_BASELINE,
+    val gitDiffUpdateMode: GitDiffUpdateMode = GitDiffUpdateMode.SPLIT_SLIDE_MORPH,
+    val branchesLoadMode: BranchesLoadMode = BranchesLoadMode.BRANCH_DRAW,
+    val branchesUpdateMode: BranchesUpdateMode = BranchesUpdateMode.REORDER_GLIDE
+) {
+    fun sanitized(): SummaryMotionConfig = copy(
+        durationMs = durationMs.coerceIn(250, 900),
+        easingBezier = if (easingBezier.size == 4) easingBezier else listOf(0.22f, 1.0f, 0.36f, 1.0f),
+        counterRollDurationMs = counterRollDurationMs.coerceIn(120, 1200),
+        calendarGlideDampingRatio = calendarGlideDampingRatio.coerceIn(0.3f, 1.0f),
+        calendarGlideStiffness = calendarGlideStiffness.coerceIn(100f, 1500f),
+        insertFlashDurationMs = insertFlashDurationMs.coerceIn(120, 1200)
+    )
 }
 
 data class SummaryWidgetConfig(
@@ -257,7 +454,8 @@ data class SummaryWidgetConfig(
     val sparkline: SparklineWidgetConfig = SparklineWidgetConfig(),
     val heatmap: HeatmapWidgetConfig = HeatmapWidgetConfig(),
     val gitDiff: GitDiffWidgetConfig = GitDiffWidgetConfig(),
-    val branches: BranchesWidgetConfig = BranchesWidgetConfig()
+    val branches: BranchesWidgetConfig = BranchesWidgetConfig(),
+    val motion: SummaryMotionConfig = SummaryMotionConfig()
 ) {
     fun sanitized(): SummaryWidgetConfig = copy(
         schemaVersion = CURRENT_SCHEMA_VERSION,
@@ -265,7 +463,8 @@ data class SummaryWidgetConfig(
         sparkline = sparkline.sanitized(),
         heatmap = heatmap.sanitized(),
         gitDiff = gitDiff.sanitized(),
-        branches = branches.sanitized()
+        branches = branches.sanitized(),
+        motion = motion.sanitized()
     )
 
     companion object {
@@ -442,7 +641,24 @@ object SummaryWidgetConfigCodec {
         sb.append("    \"maxBranches\": ").append(b.maxBranches).append(",\n")
         sb.append("    \"connectorStyle\": \"").append(b.connectorStyle.wireValue).append("\",\n")
         sb.append("    \"sideMetric\": \"").append(b.sideMetric.wireValue).append("\",\n")
+        val m = c.motion
         sb.append("    \"includeSubCategories\": ").append(b.includeSubCategories).append("\n")
+        sb.append("  },\n")
+        sb.append("  \"motion\": {\n")
+        sb.append("    \"loadMode\": \"").append(m.loadMode.wireValue).append("\",\n")
+        sb.append("    \"updateMode\": \"").append(m.updateMode.wireValue).append("\",\n")
+        sb.append("    \"idleMode\": \"").append(m.idleMode.wireValue).append("\",\n")
+        sb.append("    \"durationMs\": ").append(m.durationMs).append(",\n")
+        sb.append("    \"easing\": \"").append(m.easing).append("\",\n")
+        sb.append("    \"counterRoll\": ").append(m.counterRoll).append(",\n")
+        sb.append("    \"calendarGlide\": ").append(m.calendarGlide).append(",\n")
+        sb.append("    \"insertFlash\": ").append(m.insertFlash).append(",\n")
+        sb.append("    \"heatmapLoadMode\": \"").append(m.heatmapLoadMode.wireValue).append("\",\n")
+        sb.append("    \"heatmapUpdateMode\": \"").append(m.heatmapUpdateMode.wireValue).append("\",\n")
+        sb.append("    \"gitDiffLoadMode\": \"").append(m.gitDiffLoadMode.wireValue).append("\",\n")
+        sb.append("    \"gitDiffUpdateMode\": \"").append(m.gitDiffUpdateMode.wireValue).append("\",\n")
+        sb.append("    \"branchesLoadMode\": \"").append(m.branchesLoadMode.wireValue).append("\",\n")
+        sb.append("    \"branchesUpdateMode\": \"").append(m.branchesUpdateMode.wireValue).append("\"\n")
         sb.append("  }\n")
         sb.append("}")
         return sb.toString()
@@ -504,6 +720,7 @@ object SummaryWidgetConfigCodec {
             val heatmapObj = root.obj("heatmap")
             val diffObj = root.obj("gitDiff")
             val branchObj = root.obj("branches")
+            val motionObj = root.obj("motion")
 
             val config = SummaryWidgetConfig(
                 schemaVersion = root.int("schemaVersion", SummaryWidgetConfig.CURRENT_SCHEMA_VERSION),
@@ -515,7 +732,8 @@ object SummaryWidgetConfigCodec {
                 sparkline = if (sparklineObj != null) decodeSparkline(sparklineObj, defaults.sparkline) else defaults.sparkline,
                 heatmap = if (heatmapObj != null) decodeHeatmap(heatmapObj, defaults.heatmap) else defaults.heatmap,
                 gitDiff = if (diffObj != null) decodeGitDiff(diffObj, defaults.gitDiff) else defaults.gitDiff,
-                branches = if (branchObj != null) decodeBranches(branchObj, defaults.branches) else defaults.branches
+                branches = if (branchObj != null) decodeBranches(branchObj, defaults.branches) else defaults.branches,
+                motion = if (motionObj != null) decodeMotion(motionObj, defaults.motion) else defaults.motion
             ).sanitized()
             LedgerResult.Ok(config)
         } catch (e: Exception) {
@@ -567,6 +785,24 @@ object SummaryWidgetConfigCodec {
             showPrefixSymbols = obj.bool("showPrefixSymbols", base.showPrefixSymbols),
             showNetDelta = obj.bool("showNetDelta", base.showNetDelta),
             borderStyle = GitDiffBorderStyle.fromWire(obj.str("borderStyle") ?: base.borderStyle.wireValue)
+        )
+
+    private fun decodeMotion(obj: Map<String, Any?>, base: SummaryMotionConfig): SummaryMotionConfig =
+        base.copy(
+            loadMode = SparklineLoadMode.fromWire(obj.str("loadMode") ?: base.loadMode.wireValue),
+            updateMode = SparklineLoadMode.fromWire(obj.str("updateMode") ?: base.updateMode.wireValue),
+            idleMode = WidgetIdleMode.fromWire(obj.str("idleMode") ?: base.idleMode.wireValue),
+            durationMs = obj.int("durationMs", base.durationMs),
+            easing = obj.str("easing") ?: base.easing,
+            counterRoll = obj.bool("counterRoll", base.counterRoll),
+            calendarGlide = obj.bool("calendarGlide", base.calendarGlide),
+            insertFlash = obj.bool("insertFlash", base.insertFlash),
+            heatmapLoadMode = HeatmapLoadMode.fromWire(obj.str("heatmapLoadMode") ?: base.heatmapLoadMode.wireValue),
+            heatmapUpdateMode = HeatmapUpdateMode.fromWire(obj.str("heatmapUpdateMode") ?: base.heatmapUpdateMode.wireValue),
+            gitDiffLoadMode = GitDiffLoadMode.fromWire(obj.str("gitDiffLoadMode") ?: base.gitDiffLoadMode.wireValue),
+            gitDiffUpdateMode = GitDiffUpdateMode.fromWire(obj.str("gitDiffUpdateMode") ?: base.gitDiffUpdateMode.wireValue),
+            branchesLoadMode = BranchesLoadMode.fromWire(obj.str("branchesLoadMode") ?: base.branchesLoadMode.wireValue),
+            branchesUpdateMode = BranchesUpdateMode.fromWire(obj.str("branchesUpdateMode") ?: base.branchesUpdateMode.wireValue)
         )
 
     private fun decodeBranches(obj: Map<String, Any?>, base: BranchesWidgetConfig): BranchesWidgetConfig =

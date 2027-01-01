@@ -1,25 +1,43 @@
 package com.gitledger.app.ui
 
+import android.provider.Settings
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,26 +45,28 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gitledger.app.domain.BranchConnectorStyle
-import com.gitledger.app.domain.BranchSideMetric
 import com.gitledger.app.domain.BranchesWidgetConfig
 import com.gitledger.app.domain.Formatters
-import com.gitledger.app.domain.GitDiffBorderStyle
-import com.gitledger.app.domain.GitDiffDisplayFormat
-import com.gitledger.app.domain.GitDiffValueMode
 import com.gitledger.app.domain.GitDiffWidgetConfig
-import com.gitledger.app.domain.HeatmapIntensityStyle
+import com.gitledger.app.domain.HeatmapLoadMode
 import com.gitledger.app.domain.HeatmapMetricSource
 import com.gitledger.app.domain.HeatmapWidgetConfig
 import com.gitledger.app.domain.LedgerSnapshot
@@ -64,16 +84,117 @@ import com.gitledger.app.domain.WidgetLayoutMode
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
+val EaseOutQuart: Easing = Easing { fraction -> 1f - (1f - fraction).pow(4) }
+val StandardCubic: Easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 private val IdLocale = Locale("id", "ID")
-private val GitGreenLevels = listOf(
-    Color(0xFF0E4429),
-    Color(0xFF006D32),
-    Color(0xFF26A641),
-    Color(0xFF39D353)
+private val MonoTabular = TextStyle(fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum")
+
+private val Hairline12 = Color(0x1FF4F4F5)
+private val Hairline14 = Color(0x24F4F4F5)
+private val Hairline16 = Color(0x29F4F4F5)
+private val SpineColor = Color(0x59F4F4F5)
+private val CellBorderColor = Color(0x0FF4F4F5)
+private val TrackBgColor = Color(0x14F4F4F5)
+private val PureOledBlack = Color(0xFF000000)
+private val FgPrimary = Color(0xFFF4F4F5)
+private val Zinc200 = Color(0xFFE4E4E7)
+private val Zinc300 = Color(0xFFD4D4D8)
+private val Zinc400 = Color(0xFFA1A1AA)
+private val Zinc500 = Color(0xFF71717A)
+private val Zinc600 = Color(0xFF52525B)
+private val Zinc700 = Color(0xFF3F3F46)
+
+private data class MotionLabPalette(
+    val stroke: Color,
+    val pos: Color,
+    val neg: Color,
+    val hmLevels: Array<Color>,
+    val dimHm: Color
 )
-private val HeatmapDayInitials = listOf("S", "S", "R", "K", "J", "S", "M")
+
+private val OledLabPalette = MotionLabPalette(
+    stroke = FgPrimary,
+    pos = FgPrimary,
+    neg = Zinc600,
+    hmLevels = arrayOf(
+        Color(0x0DF4F4F5),
+        Color(0x33F4F4F5),
+        Color(0x6BF4F4F5),
+        Color(0xB3F4F4F5),
+        FgPrimary
+    ),
+    dimHm = Color(0x0DF4F4F5)
+)
+
+private val AccentLabPalette = MotionLabPalette(
+    stroke = FgPrimary,
+    pos = Color(0xFF4ADE80),
+    neg = Color(0xFFF87171),
+    hmLevels = arrayOf(
+        Color(0x0DF4F4F5),
+        Color(0xFF0F3D21),
+        Color(0xFF156B38),
+        Color(0xFF22A559),
+        Color(0xFF4ADE80)
+    ),
+    dimHm = Color(0x0DF4F4F5)
+)
+
+private fun paletteFor(colorMode: WidgetColorMode): MotionLabPalette =
+    if (colorMode == WidgetColorMode.GIT_ACCENT) AccentLabPalette else OledLabPalette
+
+private val InitialHeatmapLevels = intArrayOf(
+    0, 1, 0, 2, 1, 0, 2, 1, 1, 2, 3, 1, 0, 2, 1, 0, 0, 1, 2, 4, 2, 1, 0, 1,
+    2, 0, 3, 1, 2, 3, 1, 2, 1, 2, 0, 3, 4, 1, 0, 1, 0, 1, 2, 1, 3, 2, 1, 0,
+    1, 0, 1, 2, 1, 4, 2, 1
+)
+
+@Composable
+fun rememberReducedMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        } catch (_: Exception) {
+            false
+        }
+    }
+}
+
+fun effectiveDurationMs(durationMs: Int, reducedMotion: Boolean): Int =
+    if (reducedMotion) 0 else durationMs.coerceIn(250, 900)
+
+@Composable
+fun rememberMotionEasing(easingSpec: String): Easing = remember(easingSpec) {
+    val trimmed = easingSpec.trim()
+    val prefix = "cubic-bezier("
+    if (!trimmed.startsWith(prefix) || !trimmed.endsWith(")")) {
+        StandardCubic
+    } else {
+        val parts = trimmed.removePrefix(prefix).removeSuffix(")").split(",")
+        if (parts.size != 4) {
+            StandardCubic
+        } else {
+            val a = parts[0].trim().toFloatOrNull()
+            val b = parts[1].trim().toFloatOrNull()
+            val c = parts[2].trim().toFloatOrNull()
+            val d = parts[3].trim().toFloatOrNull()
+            if (a == null || b == null || c == null || d == null) {
+                StandardCubic
+            } else {
+                CubicBezierEasing(a.coerceIn(0f, 1f), b, c.coerceIn(0f, 1f), d)
+            }
+        }
+    }
+}
 
 data class SummaryWeeklyMetrics(
     val percentChange: Double,
@@ -81,9 +202,24 @@ data class SummaryWeeklyMetrics(
     val isPositiveOrFlat: Boolean
 )
 
+data class SimulationDataOverride(
+    val sparkPoints: List<Int>,
+    val heatmapLevels: IntArray,
+    val inflow: Long,
+    val outflow: Long,
+    val branches: List<Pair<String, Long>>
+)
+
 private data class GitDiffTotals(
     val income: Long,
     val expense: Long
+)
+
+private data class BranchRowItem(
+    val id: String,
+    val name: String,
+    val balance: Long,
+    val isMain: Boolean
 )
 
 @Composable
@@ -95,16 +231,22 @@ fun SummaryWidgetSlot(
     weeklyMetrics: SummaryWeeklyMetrics,
     todayEpochDay: Long,
     isSimulation: Boolean = false,
+    replayTrigger: Int = 0,
+    reducedMotionOverride: Boolean? = null,
+    simulationOverride: SimulationDataOverride? = null,
     modifier: Modifier = Modifier
 ) {
-    val p = LocalGitHubPalette.current
+    val deviceReduced = rememberReducedMotionEnabled()
+    val reducedMotion = reducedMotionOverride ?: (config.motion.respectReducedMotion && deviceReduced)
     val effectiveMetrics = if (isSimulation) {
-        SummaryWeeklyMetrics(percentChange = 18.4, commitCount = 12, isPositiveOrFlat = true)
+        SummaryWeeklyMetrics(percentChange = 14.2, commitCount = 7, isPositiveOrFlat = true)
     } else {
         weeklyMetrics
     }
     val hasData = isSimulation || transactions.isNotEmpty()
     val hideWidgetBody = !isSimulation && !hasData && config.emptyStateMode == WidgetEmptyStateMode.HIDDEN
+    val labPalette = paletteFor(config.colorMode)
+    val durationMs = config.motion.durationMs.coerceIn(250, 900)
 
     Column(
         modifier = modifier
@@ -121,7 +263,7 @@ fun SummaryWidgetSlot(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 12.dp),
+                        .padding(end = 10.dp),
                     contentAlignment = Alignment.BottomStart
                 ) {
                     if (!hideWidgetBody) {
@@ -132,11 +274,16 @@ fun SummaryWidgetSlot(
                             vaultBalances = vaultBalances,
                             todayEpochDay = todayEpochDay,
                             isSimulation = isSimulation,
-                            p = p
+                            hasData = hasData,
+                            durationMs = durationMs,
+                            reducedMotion = reducedMotion,
+                            replayTrigger = replayTrigger,
+                            simulationOverride = simulationOverride,
+                            labPalette = labPalette
                         )
                     }
                 }
-                WeeklyMetricsColumn(metrics = effectiveMetrics, p = p)
+                WeeklyMetricsColumn(metrics = effectiveMetrics, hasData = hasData, colorMode = config.colorMode, labPalette = labPalette)
             }
         } else {
             if (!hideWidgetBody && config.activeWidget != SummaryWidgetType.EMPTY) {
@@ -147,12 +294,128 @@ fun SummaryWidgetSlot(
                     vaultBalances = vaultBalances,
                     todayEpochDay = todayEpochDay,
                     isSimulation = isSimulation,
-                    p = p
+                    hasData = hasData,
+                    durationMs = durationMs,
+                    reducedMotion = reducedMotion,
+                    replayTrigger = replayTrigger,
+                    simulationOverride = simulationOverride,
+                    labPalette = labPalette
                 )
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(Hairline12)
+                )
+                Spacer(Modifier.height(8.dp))
             }
-            WeeklyMetricsCompactRow(metrics = effectiveMetrics, p = p)
+            WeeklyMetricsCompactRow(metrics = effectiveMetrics, hasData = hasData, colorMode = config.colorMode, labPalette = labPalette)
         }
+    }
+}
+
+@Composable
+fun SummaryWidgetCompareGrid(
+    config: SummaryWidgetConfig,
+    snapshot: LedgerSnapshot,
+    transactions: List<Transaction>,
+    vaultBalances: Map<String, Long>,
+    todayEpochDay: Long,
+    isSimulation: Boolean,
+    replayTrigger: Int,
+    reducedMotion: Boolean,
+    simulationOverride: SimulationDataOverride?,
+    modifier: Modifier = Modifier
+) {
+    val labPalette = paletteFor(config.colorMode)
+    val hasData = isSimulation || transactions.isNotEmpty()
+    val durationMs = config.motion.durationMs.coerceIn(250, 900)
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        CompareCell(label = "1. Sparkline — Commit Draw") {
+            SparklineWidget(
+                sparkline = config.sparkline,
+                layoutMode = WidgetLayoutMode.FULL,
+                transactions = transactions,
+                todayEpochDay = todayEpochDay,
+                isSimulation = isSimulation,
+                hasData = hasData,
+                durationMs = durationMs,
+                reducedMotion = reducedMotion,
+                replayTrigger = replayTrigger,
+                simulationOverride = simulationOverride
+            )
+        }
+        val heatmapLabel = when (config.motion.heatmapLoadMode) {
+            HeatmapLoadMode.DIAGONAL_WAVE -> "2. Heatmap — Diagonal Wave"
+            HeatmapLoadMode.RANDOM_WAVE -> "2. Heatmap — Random Wave"
+            HeatmapLoadMode.NONE -> "2. Heatmap — Instan"
+        }
+        CompareCell(label = heatmapLabel) {
+            HeatmapWidget(
+                heatmap = config.heatmap,
+                loadMode = config.motion.heatmapLoadMode,
+                layoutMode = WidgetLayoutMode.SPLIT,
+                colorMode = config.colorMode,
+                transactions = transactions,
+                todayEpochDay = todayEpochDay,
+                isSimulation = isSimulation,
+                hasData = hasData,
+                reducedMotion = reducedMotion,
+                replayTrigger = replayTrigger,
+                simulationOverride = simulationOverride,
+                labPalette = labPalette
+            )
+        }
+        CompareCell(label = "3. Git Diff — Expand from Baseline") {
+            GitDiffWidget(
+                diff = config.gitDiff,
+                colorMode = config.colorMode,
+                transactions = transactions,
+                todayEpochDay = todayEpochDay,
+                isSimulation = isSimulation,
+                hasData = hasData,
+                durationMs = durationMs,
+                reducedMotion = reducedMotion,
+                replayTrigger = replayTrigger,
+                simulationOverride = simulationOverride,
+                labPalette = labPalette
+            )
+        }
+        CompareCell(label = "4. Branches — Branch Draw") {
+            BranchesWidget(
+                branches = config.branches,
+                snapshot = snapshot,
+                transactions = transactions,
+                vaultBalances = vaultBalances,
+                isSimulation = isSimulation,
+                hasData = hasData,
+                durationMs = durationMs,
+                reducedMotion = reducedMotion,
+                replayTrigger = replayTrigger,
+                simulationOverride = simulationOverride
+            )
+        }
+    }
+}
+
+@Composable
+private fun CompareCell(label: String, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Hairline14)
+            .background(PureOledBlack)
+            .padding(12.dp)
+    ) {
+        Text(
+            text = label,
+            color = Zinc400,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace
+        )
+        Spacer(Modifier.height(10.dp))
+        content()
     }
 }
 
@@ -164,24 +427,39 @@ private fun ActiveSummaryWidget(
     vaultBalances: Map<String, Long>,
     todayEpochDay: Long,
     isSimulation: Boolean,
-    p: GitHubPalette
+    hasData: Boolean,
+    durationMs: Int,
+    reducedMotion: Boolean,
+    replayTrigger: Int,
+    simulationOverride: SimulationDataOverride?,
+    labPalette: MotionLabPalette
 ) {
     when (config.activeWidget) {
         SummaryWidgetType.SPARKLINE -> SparklineWidget(
             sparkline = config.sparkline,
-            colorMode = config.colorMode,
+            layoutMode = config.layoutMode,
             transactions = transactions,
             todayEpochDay = todayEpochDay,
             isSimulation = isSimulation,
-            p = p
+            hasData = hasData,
+            durationMs = durationMs,
+            reducedMotion = reducedMotion,
+            replayTrigger = replayTrigger,
+            simulationOverride = simulationOverride
         )
         SummaryWidgetType.HEATMAP -> HeatmapWidget(
             heatmap = config.heatmap,
+            loadMode = config.motion.heatmapLoadMode,
+            layoutMode = config.layoutMode,
             colorMode = config.colorMode,
             transactions = transactions,
             todayEpochDay = todayEpochDay,
             isSimulation = isSimulation,
-            p = p
+            hasData = hasData,
+            reducedMotion = reducedMotion,
+            replayTrigger = replayTrigger,
+            simulationOverride = simulationOverride,
+            labPalette = labPalette
         )
         SummaryWidgetType.GIT_DIFF -> GitDiffWidget(
             diff = config.gitDiff,
@@ -189,16 +467,24 @@ private fun ActiveSummaryWidget(
             transactions = transactions,
             todayEpochDay = todayEpochDay,
             isSimulation = isSimulation,
-            p = p
+            hasData = hasData,
+            durationMs = durationMs,
+            reducedMotion = reducedMotion,
+            replayTrigger = replayTrigger,
+            simulationOverride = simulationOverride,
+            labPalette = labPalette
         )
         SummaryWidgetType.BRANCHES -> BranchesWidget(
             branches = config.branches,
-            colorMode = config.colorMode,
             snapshot = snapshot,
             transactions = transactions,
             vaultBalances = vaultBalances,
             isSimulation = isSimulation,
-            p = p
+            hasData = hasData,
+            durationMs = durationMs,
+            reducedMotion = reducedMotion,
+            replayTrigger = replayTrigger,
+            simulationOverride = simulationOverride
         )
         SummaryWidgetType.EMPTY -> Spacer(Modifier.height(1.dp))
     }
@@ -207,54 +493,57 @@ private fun ActiveSummaryWidget(
 @Composable
 private fun WeeklyMetricsColumn(
     metrics: SummaryWeeklyMetrics,
-    p: GitHubPalette
+    hasData: Boolean,
+    colorMode: WidgetColorMode,
+    labPalette: MotionLabPalette
 ) {
-    val arrow = when {
-        metrics.percentChange > 0.0 -> "↗"
-        metrics.percentChange < 0.0 -> "↘"
-        else -> "→"
+    val arrow = if (!hasData) "→" else if (metrics.percentChange >= 0.0) "↗" else "↘"
+    val pctText = if (!hasData) "+0,0%" else String.format(IdLocale, "%+.1f%%", metrics.percentChange)
+    val pctColor = if (hasData && colorMode == WidgetColorMode.GIT_ACCENT) {
+        if (metrics.percentChange >= 0.0) labPalette.pos else labPalette.neg
+    } else {
+        Zinc200
     }
-    val pctText = String.format(IdLocale, "%+.1f%%", metrics.percentChange)
-    val trendColor = when {
-        metrics.percentChange > 0.0 -> p.success
-        metrics.percentChange < 0.0 -> p.danger
-        else -> p.textMuted
-    }
-    Column(horizontalAlignment = Alignment.End) {
+    Column(
+        modifier = Modifier.width(86.dp),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.Bottom
+    ) {
         Text(
             text = "$arrow $pctText",
-            color = trendColor,
-            fontSize = 12.sp,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Medium,
+            color = pctColor,
+            fontSize = 10.5.sp,
+            style = MonoTabular,
             maxLines = 1
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = "vs minggu lalu",
-            color = p.textMuted,
-            fontSize = 10.sp,
-            maxLines = 1
-        )
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .width(24.dp)
-                .height(0.75.dp)
-                .background(p.hairline)
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "${metrics.commitCount} commit",
-            color = p.textSecondary,
-            fontSize = 10.sp,
+            color = Zinc500,
+            fontSize = 8.5.sp,
             fontFamily = FontFamily.Monospace,
             maxLines = 1
         )
+        Box(
+            modifier = Modifier
+                .padding(vertical = 8.dp)
+                .width(28.dp)
+                .height(1.dp)
+                .background(Hairline14)
+        )
+        Text(
+            text = if (hasData) "${metrics.commitCount} commit" else "0 commit",
+            color = Zinc200,
+            fontSize = 10.5.sp,
+            style = MonoTabular,
+            maxLines = 1
+        )
+        Spacer(Modifier.height(2.dp))
         Text(
             text = "minggu ini",
-            color = p.textMuted,
-            fontSize = 10.sp,
+            color = Zinc500,
+            fontSize = 8.5.sp,
+            fontFamily = FontFamily.Monospace,
             maxLines = 1
         )
     }
@@ -263,18 +552,16 @@ private fun WeeklyMetricsColumn(
 @Composable
 private fun WeeklyMetricsCompactRow(
     metrics: SummaryWeeklyMetrics,
-    p: GitHubPalette
+    hasData: Boolean,
+    colorMode: WidgetColorMode,
+    labPalette: MotionLabPalette
 ) {
-    val arrow = when {
-        metrics.percentChange > 0.0 -> "↗"
-        metrics.percentChange < 0.0 -> "↘"
-        else -> "→"
-    }
-    val pctText = String.format(IdLocale, "%+.1f%%", metrics.percentChange)
-    val trendColor = when {
-        metrics.percentChange > 0.0 -> p.success
-        metrics.percentChange < 0.0 -> p.danger
-        else -> p.textMuted
+    val arrow = if (!hasData) "→" else if (metrics.percentChange >= 0.0) "↗" else "↘"
+    val pctText = if (!hasData) "+0,0%" else String.format(IdLocale, "%+.1f%%", metrics.percentChange)
+    val pctColor = if (hasData && colorMode == WidgetColorMode.GIT_ACCENT) {
+        if (metrics.percentChange >= 0.0) labPalette.pos else labPalette.neg
+    } else {
+        Zinc200
     }
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -282,25 +569,15 @@ private fun WeeklyMetricsCompactRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "$arrow $pctText",
-                color = trendColor,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                text = "vs minggu lalu",
-                color = p.textMuted,
-                fontSize = 10.sp
-            )
+            Text(text = "$arrow $pctText", color = pctColor, fontSize = 9.5.sp, style = MonoTabular)
+            Spacer(Modifier.width(4.dp))
+            Text(text = "vs minggu lalu", color = Zinc500, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
         }
         Text(
-            text = "${metrics.commitCount} commit minggu ini",
-            color = p.textSecondary,
-            fontSize = 10.sp,
-            fontFamily = FontFamily.Monospace
+            text = if (hasData) "${metrics.commitCount} commit minggu ini" else "0 commit minggu ini",
+            color = Zinc300,
+            fontSize = 9.5.sp,
+            style = MonoTabular
         )
     }
 }
@@ -308,229 +585,385 @@ private fun WeeklyMetricsCompactRow(
 @Composable
 private fun SparklineWidget(
     sparkline: SparklineWidgetConfig,
-    colorMode: WidgetColorMode,
+    layoutMode: WidgetLayoutMode,
     transactions: List<Transaction>,
     todayEpochDay: Long,
     isSimulation: Boolean,
-    p: GitHubPalette
+    hasData: Boolean,
+    durationMs: Int,
+    reducedMotion: Boolean,
+    replayTrigger: Int,
+    simulationOverride: SimulationDataOverride?
 ) {
-    val series = remember(transactions, todayEpochDay, sparkline.pointsCount, isSimulation, sparkline.samplePoints) {
+    val targetValues = remember(transactions, todayEpochDay, sparkline.pointsCount, isSimulation, sparkline.samplePoints, simulationOverride) {
         if (isSimulation) {
-            buildSimulationSparklinePoints(sparkline.samplePoints, sparkline.pointsCount)
+            val src = simulationOverride?.sparkPoints ?: sparkline.samplePoints
+            buildSimulationSparklinePoints(src, sparkline.pointsCount)
         } else {
             buildLiveSparklinePoints(transactions, todayEpochDay, sparkline.pointsCount)
         }
     }
-    val isEmptySeries = !isSimulation && transactions.isEmpty()
-    val widthFraction = (sparkline.widthPct.coerceIn(55, 100)) / 100f
-    val customStroke = remember(sparkline.colorHex, p.isDark, p.textPrimary) {
-        parseHexColorOrFallback(sparkline.colorHex, if (p.isDark) Color(0xFFF4F4F5) else p.textPrimary)
-    }
-    val strokeColor = if (colorMode == WidgetColorMode.GIT_ACCENT) {
-        val delta = series.lastOrNull()?.minus(series.firstOrNull() ?: 0f) ?: 0f
-        when {
-            isEmptySeries -> p.textDim
-            delta > 0f -> p.success
-            delta < 0f -> p.danger
-            else -> customStroke
+    var fromValues by remember { mutableStateOf(targetValues) }
+    var lastTargetValues by remember { mutableStateOf(targetValues) }
+    var isMorphMode by remember { mutableStateOf(false) }
+    var hasLoadedOnce by remember { mutableStateOf(false) }
+    val loadClock = remember { Animatable(if (reducedMotion) 1f else 0f) }
+    val pulseClock = remember { Animatable(0f) }
+
+    val loadKey = "$layoutMode-$hasData-$isSimulation-$replayTrigger-${sparkline.pointsCount}"
+    LaunchedEffect(loadKey, reducedMotion) {
+        if (!hasData || reducedMotion) {
+            fromValues = targetValues
+            lastTargetValues = targetValues
+            isMorphMode = false
+            loadClock.snapTo(1f)
+            pulseClock.snapTo(0f)
+            hasLoadedOnce = true
+            return@LaunchedEffect
         }
-    } else {
-        if (isEmptySeries) p.textDim else customStroke
+        isMorphMode = false
+        fromValues = targetValues
+        lastTargetValues = targetValues
+        pulseClock.snapTo(0f)
+        loadClock.snapTo(0f)
+        loadClock.animateTo(1f, tween(durationMillis = durationMs, easing = LinearEasing))
+        hasLoadedOnce = true
+        pulseClock.snapTo(0f)
+        pulseClock.animateTo(1f, tween(durationMillis = 720, easing = StandardCubic))
     }
+
+    val dataSignature = remember(targetValues) { targetValues.contentHashCode() }
+    LaunchedEffect(dataSignature) {
+        if (!hasLoadedOnce || !hasData) return@LaunchedEffect
+        if (dataSignature == lastTargetValues.contentHashCode()) return@LaunchedEffect
+        if (reducedMotion) {
+            fromValues = targetValues
+            lastTargetValues = targetValues
+            loadClock.snapTo(1f)
+            return@LaunchedEffect
+        }
+        fromValues = resampleFloatArray(lastTargetValues, targetValues.size)
+        lastTargetValues = targetValues
+        isMorphMode = true
+        loadClock.snapTo(0f)
+        loadClock.animateTo(1f, tween(durationMillis = durationMs, easing = LinearEasing))
+    }
+
+    val cursorAlpha = if (!hasData && !reducedMotion) {
+        val transition = rememberInfiniteTransition(label = "cursorBlink")
+        transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 550, easing = { if (it < 0.99f) 0f else 1f }),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "cursorBlinkAlpha"
+        )
+    } else {
+        null
+    }
+
     val firstLabel = remember(todayEpochDay, sparkline.pointsCount) {
         Formatters.shortDate(todayEpochDay - (sparkline.pointsCount - 1).toLong())
     }
-    val lastLabel = remember(todayEpochDay) {
-        Formatters.shortDate(todayEpochDay)
+    val lastLabel = remember(todayEpochDay) { Formatters.shortDate(todayEpochDay) }
+    val peakText = remember(targetValues) {
+        var maxV = 0f
+        for (i in targetValues.indices) if (targetValues[i] > maxV) maxV = targetValues[i]
+        String.format(IdLocale, "↑ %.2fjt", maxV / 1000f)
     }
-    val bgColor = p.bgCanvas
-    val hairlineColor = p.hairline
-    val dimColor = p.textDim
+    val widthFraction = (sparkline.widthPct.coerceIn(55, 100)) / 100f
+
+    if (!hasData) {
+        Column(modifier = Modifier.fillMaxWidth(widthFraction)) {
+            Text(
+                text = "○ HEAD → main",
+                color = Zinc600,
+                fontSize = 8.5.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(sparkline.height.dp)
+                    .drawWithCache {
+                        val padX = 7.dp.toPx()
+                        val baseY = size.height - 6.dp.toPx()
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 4.dp.toPx()))
+                        val lineW = 1.4.dp.toPx()
+                        val nodeR = 2.8.dp.toPx()
+                        val nodeStroke = Stroke(width = 1.4.dp.toPx())
+                        onDrawBehind {
+                            drawLine(
+                                color = Zinc700,
+                                start = Offset(padX, baseY),
+                                end = Offset(size.width - padX, baseY),
+                                strokeWidth = lineW,
+                                pathEffect = dash
+                            )
+                            val center = Offset(padX, baseY)
+                            drawCircle(color = PureOledBlack, radius = nodeR, center = center)
+                            drawCircle(color = Zinc500, radius = nodeR, center = center, style = nodeStroke)
+                        }
+                    }
+            )
+            if (sparkline.showEmptyText) {
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "awaiting initial commit",
+                        color = Zinc500,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        text = "_",
+                        color = Zinc500,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.graphicsLayer { alpha = cursorAlpha?.value ?: 1f }
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Column(modifier = Modifier.fillMaxWidth(widthFraction)) {
+        if (sparkline.showLabels) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "log --graph · ${targetValues.size}pt",
+                    color = Zinc500,
+                    fontSize = 8.5.sp,
+                    style = MonoTabular
+                )
+                Text(
+                    text = peakText,
+                    color = Zinc300,
+                    fontSize = 8.5.sp,
+                    style = MonoTabular
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(sparkline.height.dp)
                 .drawWithCache {
-                    val nodePx = sparkline.nodeRadius.dp.toPx()
-                    val strokePx = sparkline.strokeWidth.dp.toPx()
-                    val padX = max(nodePx * (if (sparkline.headRing) 2.2f else 1.3f), 4.dp.toPx())
-                    val padTop = max(nodePx * (if (sparkline.headRing) 2.2f else 1.4f), 6.dp.toPx())
-                    val padBottom = max(nodePx * 1.4f, 6.dp.toPx())
+                    val padX = 7.dp.toPx()
+                    val padTop = 8.dp.toPx()
+                    val padBottom = 6.dp.toPx()
+                    val baseY = size.height - padBottom
                     val plotW = (size.width - padX * 2f).coerceAtLeast(1f)
                     val plotH = (size.height - padTop - padBottom).coerceAtLeast(1f)
-                    val baseY = padTop + plotH
-                    val gridEffect = if (sparkline.showGrid) {
-                        PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
-                    } else {
-                        null
-                    }
-                    val emptyDash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx()))
-                    val emptyNodeStroke = Stroke(width = 1.2.dp.toPx())
+                    val baselineW = 1.dp.toPx()
                     val lineStroke = Stroke(
-                        width = strokePx,
+                        width = sparkline.strokeWidth.dp.toPx(),
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round,
                         pathEffect = if (sparkline.lineDash == SparklineLineDash.DASHED) {
-                            PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))
+                            PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))
                         } else {
                             null
                         }
                     )
-                    val hollowNodeStroke = Stroke(width = max(1.1.dp.toPx(), strokePx * 0.78f))
-                    val stemColor = strokeColor.copy(alpha = 0.16f)
-                    val areaColor = strokeColor.copy(alpha = (sparkline.areaOpacity / 100f).coerceIn(0f, 1f))
-                    val haloColor = strokeColor.copy(alpha = 0.24f)
+                    val stemW = 0.8.dp.toPx()
+                    val stemDash = PathEffect.dashPathEffect(floatArrayOf(2.dp.toPx(), 2.dp.toPx()))
+                    val nodeStroke = Stroke(width = 1.35.dp.toPx())
+                    val haloStroke = Stroke(width = 1.dp.toPx())
+                    val areaBrush = Brush.verticalGradient(
+                        0f to FgPrimary.copy(alpha = (sparkline.areaOpacity / 100f).coerceIn(0f, 1f)),
+                        1f to FgPrimary.copy(alpha = 0f),
+                        startY = 0f,
+                        endY = size.height
+                    )
+                    val baseNodeR = sparkline.nodeRadius.dp.toPx()
+                    val lastNodeR = if (baseNodeR > 0f) 3.3.dp.toPx() else 0f
+                    val haloOffsetPx = 3.1.dp.toPx()
 
-                    var minV = if (series.isNotEmpty()) series[0] else 0f
-                    var maxV = minV
-                    for (i in 1 until series.size) {
-                        val v = series[i]
-                        if (v < minV) minV = v
-                        if (v > maxV) maxV = v
-                    }
-                    val span = (maxV - minV).takeIf { it > 0.0001f } ?: 1f
-                    val isFlat = abs(maxV - minV) <= 0.0001f
-                    val coords = Array(series.size) { idx ->
-                        val x = if (series.size <= 1) padX + plotW / 2f else padX + (plotW * idx / (series.size - 1).toFloat())
-                        val norm = if (isFlat) 0.5f else (series[idx] - minV) / span
-                        val y = padTop + plotH * (1f - norm)
-                        Offset(x, y)
-                    }
-                    val linePath = buildSparklinePath(coords, sparkline.curve)
-                    val fillPath = if (!isEmptySeries && sparkline.areaOpacity > 0 && coords.size >= 2) {
-                        Path().apply {
-                            addPath(linePath)
-                            lineTo(coords[coords.lastIndex].x, baseY)
-                            lineTo(coords[0].x, baseY)
-                            close()
-                        }
-                    } else {
-                        null
-                    }
-                    val gridStrokeW = 0.75.dp.toPx()
-                    val stemStrokeW = 0.8.dp.toPx()
-                    val emptyStrokeW = 1.dp.toPx()
-                    val emptyMidY = padTop + plotH * 0.62f
+                    val reusableLinePath = Path()
+                    val reusablePartialPath = Path()
+                    val reusableAreaPath = Path()
+                    val reusableMeasure = PathMeasure()
+                    val workValues = FloatArray(targetValues.size)
+                    val coords = Array(targetValues.size) { Offset.Zero }
 
                     onDrawBehind {
-                        if (gridEffect != null) {
-                            for (i in 0..3) {
-                                val gy = padTop + (plotH * i / 3f)
-                                drawLine(
-                                    color = hairlineColor,
-                                    start = Offset(padX, gy),
-                                    end = Offset(padX + plotW, gy),
-                                    strokeWidth = gridStrokeW,
-                                    pathEffect = gridEffect
-                                )
+                        val raw = loadClock.value.coerceIn(0f, 1f)
+                        val t = EaseOutQuart.transform(raw)
+                        val count = targetValues.size
+                        if (count == 0) return@onDrawBehind
+
+                        if (isMorphMode) {
+                            for (i in 0 until count) {
+                                val fv = if (i < fromValues.size) fromValues[i] else targetValues[i]
+                                workValues[i] = fv + (targetValues[i] - fv) * t
+                            }
+                        } else {
+                            for (i in 0 until count) {
+                                workValues[i] = targetValues[i]
                             }
                         }
 
-                        if (isEmptySeries) {
-                            drawLine(
-                                color = dimColor.copy(alpha = 0.7f),
-                                start = Offset(padX, emptyMidY),
-                                end = Offset(padX + plotW, emptyMidY),
-                                strokeWidth = emptyStrokeW,
-                                pathEffect = emptyDash
-                            )
-                            if (nodePx > 0f) {
-                                val endCenter = Offset(padX + plotW, emptyMidY)
-                                drawCircle(color = bgColor, radius = nodePx, center = endCenter)
-                                drawCircle(color = dimColor, radius = nodePx, center = endCenter, style = emptyNodeStroke)
-                            }
-                            return@onDrawBehind
+                        var minV = workValues[0]
+                        var maxV = workValues[0]
+                        for (i in 1 until count) {
+                            val v = workValues[i]
+                            if (v < minV) minV = v
+                            if (v > maxV) maxV = v
+                        }
+                        val span = max(1f, maxV - minV)
+                        val denom = max(1, count - 1).toFloat()
+                        for (i in 0 until count) {
+                            val x = padX + (i / denom) * plotW
+                            val y = padTop + (1f - (workValues[i] - minV) / span) * plotH
+                            coords[i] = Offset(x, y)
+                        }
+
+                        buildPathInto(reusableLinePath, coords, sparkline.curve)
+                        reusableAreaPath.rewind()
+                        reusableAreaPath.addPath(reusableLinePath)
+                        reusableAreaPath.lineTo(coords[count - 1].x, baseY)
+                        reusableAreaPath.lineTo(coords[0].x, baseY)
+                        reusableAreaPath.close()
+
+                        drawLine(
+                            color = Hairline12,
+                            start = Offset(0f, baseY),
+                            end = Offset(size.width, baseY),
+                            strokeWidth = baselineW
+                        )
+
+                        val areaAlpha = if (isMorphMode) 1f else ((t - 0.12f) / 0.88f).coerceIn(0f, 1f)
+                        if (sparkline.areaOpacity > 0 && areaAlpha > 0f) {
+                            drawPath(path = reusableAreaPath, brush = areaBrush, alpha = areaAlpha)
                         }
 
                         if (sparkline.showStems) {
-                            for (i in coords.indices) {
-                                val pt = coords[i]
-                                drawLine(
-                                    color = stemColor,
-                                    start = pt,
-                                    end = Offset(pt.x, baseY),
-                                    strokeWidth = stemStrokeW
-                                )
+                            for (i in 0 until count) {
+                                val p = coords[i]
+                                if (isMorphMode) {
+                                    drawLine(
+                                        color = Hairline16,
+                                        start = p,
+                                        end = Offset(p.x, baseY),
+                                        strokeWidth = stemW,
+                                        pathEffect = stemDash
+                                    )
+                                } else {
+                                    val triggerAt = (i / denom) * 0.92f
+                                    if (t >= triggerAt) {
+                                        val lp = ((t - triggerAt) / 0.18f).coerceIn(0f, 1f)
+                                        val stemY1 = baseY + (p.y - baseY) * lp
+                                        drawLine(
+                                            color = Hairline16.copy(alpha = Hairline16.alpha * lp * 0.9f),
+                                            start = Offset(p.x, stemY1),
+                                            end = Offset(p.x, baseY),
+                                            strokeWidth = stemW,
+                                            pathEffect = stemDash
+                                        )
+                                    }
+                                }
                             }
                         }
 
-                        if (fillPath != null) {
-                            drawPath(path = fillPath, color = areaColor)
+                        if (isMorphMode || raw >= 1f) {
+                            drawPath(path = reusableLinePath, color = FgPrimary, style = lineStroke)
+                        } else {
+                            reusableMeasure.setPath(reusableLinePath, false)
+                            val totalLen = reusableMeasure.length
+                            if (totalLen > 0f) {
+                                reusablePartialPath.rewind()
+                                reusableMeasure.getSegment(0f, totalLen * t, reusablePartialPath, true)
+                                drawPath(path = reusablePartialPath, color = FgPrimary, style = lineStroke)
+                            }
                         }
 
-                        drawPath(path = linePath, color = strokeColor, style = lineStroke)
-
-                        if (nodePx > 0f) {
-                            val lastIndex = coords.lastIndex
-                            for (i in coords.indices) {
-                                val pt = coords[i]
-                                if (i == lastIndex && sparkline.headRing) {
-                                    drawCircle(color = haloColor, radius = nodePx * 2.0f, center = pt)
-                                }
-                                if (sparkline.nodeStyle == SparklineNodeStyle.HOLLOW) {
-                                    drawCircle(color = bgColor, radius = nodePx, center = pt)
-                                    drawCircle(color = strokeColor, radius = nodePx, center = pt, style = hollowNodeStroke)
+                        if (baseNodeR > 0f) {
+                            val pulseT = pulseClock.value.coerceIn(0f, 1f)
+                            for (i in 0 until count) {
+                                val p = coords[i]
+                                val isLast = i == count - 1
+                                val nodeAlpha = if (isMorphMode || raw >= 1f) {
+                                    1f
                                 } else {
-                                    drawCircle(color = strokeColor, radius = nodePx, center = pt)
+                                    val triggerAt = (i / denom) * 0.92f
+                                    if (t < triggerAt) 0f else ((t - triggerAt) / 0.18f).coerceIn(0f, 1f)
                                 }
+                                if (nodeAlpha <= 0f) continue
+
+                                val r = if (isLast) lastNodeR else baseNodeR
+                                if (isLast && sparkline.headRing) {
+                                    val baseHaloR = r + haloOffsetPx
+                                    drawCircle(
+                                        color = Color(0x57F4F4F5).copy(alpha = 0.34f * nodeAlpha),
+                                        radius = baseHaloR,
+                                        center = p,
+                                        style = haloStroke
+                                    )
+                                    if (!reducedMotion && pulseT > 0f && pulseT < 1f) {
+                                        val pulseR = baseHaloR * (1f + 1.15f * pulseT)
+                                        val pulseA = 0.72f * (1f - pulseT)
+                                        drawCircle(
+                                            color = FgPrimary,
+                                            radius = pulseR,
+                                            center = p,
+                                            style = haloStroke,
+                                            alpha = pulseA
+                                        )
+                                    }
+                                }
+                                val solidFill = if (isLast && sparkline.nodeStyle == SparklineNodeStyle.HOLLOW) true else sparkline.nodeStyle == SparklineNodeStyle.SOLID
+                                drawCircle(
+                                    color = if (solidFill) FgPrimary else PureOledBlack,
+                                    radius = r,
+                                    center = p,
+                                    alpha = nodeAlpha
+                                )
+                                drawCircle(
+                                    color = FgPrimary,
+                                    radius = r,
+                                    center = p,
+                                    style = nodeStroke,
+                                    alpha = nodeAlpha
+                                )
                             }
                         }
                     }
                 }
         )
 
-        if (isEmptySeries && sparkline.showEmptyText) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = "menunggu commit pertama",
-                color = p.textDim,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        } else if (sparkline.showLabels) {
+        if (sparkline.showLabels) {
             Spacer(Modifier.height(4.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = firstLabel,
-                    color = p.textMuted,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                val peakText = if (isSimulation) "${series.size} titik" else "${sparkline.pointsCount}h"
-                Text(
-                    text = peakText,
-                    color = p.textDim,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = lastLabel,
-                    color = p.textMuted,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace
-                )
+                Text(text = firstLabel, color = Zinc600, fontSize = 8.sp, style = MonoTabular)
+                Text(text = lastLabel, color = Zinc400, fontSize = 8.sp, style = MonoTabular)
             }
         }
     }
 }
 
-private fun buildSparklinePath(points: Array<Offset>, curve: SparklineCurve): Path {
-    val path = Path()
-    if (points.isEmpty()) return path
+private fun buildPathInto(path: Path, points: Array<Offset>, curve: SparklineCurve) {
+    path.rewind()
+    if (points.isEmpty()) return
     path.moveTo(points[0].x, points[0].y)
-    if (points.size == 1) return path
+    if (points.size == 1) return
     when (curve) {
         SparklineCurve.LINEAR -> {
-            for (i in 1 until points.size) {
-                path.lineTo(points[i].x, points[i].y)
-            }
+            for (i in 1 until points.size) path.lineTo(points[i].x, points[i].y)
         }
         SparklineCurve.STEP -> {
             for (i in 1 until points.size) {
@@ -549,129 +982,177 @@ private fun buildSparklinePath(points: Array<Offset>, curve: SparklineCurve): Pa
             }
         }
     }
-    return path
+}
+
+private fun buildRandomCellRanks(count: Int, seed: Long): IntArray {
+    val order = IntArray(count) { it }
+    val rng = kotlin.random.Random(seed)
+    for (i in count - 1 downTo 1) {
+        val j = rng.nextInt(i + 1)
+        val tmp = order[i]
+        order[i] = order[j]
+        order[j] = tmp
+    }
+    val ranks = IntArray(count)
+    for (step in 0 until count) {
+        ranks[order[step]] = step
+    }
+    return ranks
 }
 
 @Composable
 private fun HeatmapWidget(
     heatmap: HeatmapWidgetConfig,
+    loadMode: HeatmapLoadMode,
+    layoutMode: WidgetLayoutMode,
     colorMode: WidgetColorMode,
     transactions: List<Transaction>,
     todayEpochDay: Long,
     isSimulation: Boolean,
-    p: GitHubPalette
+    hasData: Boolean,
+    reducedMotion: Boolean,
+    replayTrigger: Int,
+    simulationOverride: SimulationDataOverride?,
+    labPalette: MotionLabPalette
 ) {
-    val weeks = heatmap.weeksCount
-    val flatValues = remember(transactions, todayEpochDay, weeks, heatmap.metricSource, isSimulation) {
+    val cols = if (layoutMode == WidgetLayoutMode.FULL) 14 else 8
+    val rows = 56 / cols
+    val levels = remember(transactions, todayEpochDay, heatmap.metricSource, isSimulation, simulationOverride) {
         if (isSimulation) {
-            buildSimulationHeatmapArray(weeks)
+            simulationOverride?.heatmapLevels ?: InitialHeatmapLevels
         } else {
-            buildLiveHeatmapArray(transactions, todayEpochDay, weeks, heatmap.metricSource)
+            buildLiveHeatmapLevels(transactions, todayEpochDay, heatmap.metricSource)
         }
     }
-    val useGreen = heatmap.intensityStyle == HeatmapIntensityStyle.GIT_GREEN || colorMode == WidgetColorMode.GIT_ACCENT
-    val maxLevel = remember(flatValues) {
-        var highest = 1
-        for (i in flatValues.indices) {
-            if (flatValues[i] > highest) highest = flatValues[i]
-        }
-        highest
+    var prevLevels by remember { mutableStateOf(levels) }
+    var lastLevels by remember { mutableStateOf(levels) }
+    var isCrossfade by remember { mutableStateOf(false) }
+    var hasLoadedOnce by remember { mutableStateOf(false) }
+    var shuffleRanks by remember { mutableStateOf(IntArray(56) { it }) }
+
+    val totalWaveMs = when (loadMode) {
+        HeatmapLoadMode.RANDOM_WAVE -> (55 * 10) + 260
+        HeatmapLoadMode.DIAGONAL_WAVE -> ((rows - 1 + cols - 1) * 12) + 260
+        HeatmapLoadMode.NONE -> 0
     }
-    val gridWidthDp = (weeks * heatmap.cellSize + (weeks - 1) * heatmap.cellGap).dp
-    val gridHeightDp = (7 * heatmap.cellSize + 6 * heatmap.cellGap).dp
-    val scrollState = rememberScrollState()
-    val emptyCellColor = if (p.isDark) Color(0xFF161616) else Color(0xFFECECEC)
-    val monoPalette = remember(p.isDark) {
-        if (p.isDark) {
-            arrayOf(Color(0xFF3F3F46), Color(0xFF71717A), Color(0xFFB4B4BA), Color(0xFFF4F4F5))
-        } else {
-            arrayOf(Color(0xFFD4D4D8), Color(0xFFA1A1AA), Color(0xFF52525B), Color(0xFF18181B))
+    val instantMode = reducedMotion || loadMode == HeatmapLoadMode.NONE
+    val waveClock = remember { Animatable(if (instantMode) totalWaveMs.toFloat() else 0f) }
+    val crossfadeClock = remember { Animatable(1f) }
+
+    val loadKey = "$layoutMode-$hasData-$isSimulation-$loadMode-$replayTrigger"
+    LaunchedEffect(loadKey, reducedMotion) {
+        if (instantMode) {
+            prevLevels = levels
+            lastLevels = levels
+            isCrossfade = false
+            waveClock.snapTo(totalWaveMs.toFloat())
+            crossfadeClock.snapTo(1f)
+            hasLoadedOnce = true
+            return@LaunchedEffect
         }
+        if (loadMode == HeatmapLoadMode.RANDOM_WAVE) {
+            shuffleRanks = buildRandomCellRanks(56, System.nanoTime())
+        }
+        isCrossfade = false
+        prevLevels = levels
+        lastLevels = levels
+        waveClock.snapTo(0f)
+        waveClock.animateTo(totalWaveMs.toFloat(), tween(durationMillis = totalWaveMs, easing = LinearEasing))
+        hasLoadedOnce = true
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.Top) {
-            if (heatmap.showLabels) {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(heatmap.cellGap.dp),
-                    modifier = Modifier.padding(end = 6.dp)
-                ) {
-                    for (i in HeatmapDayInitials.indices) {
-                        Text(
-                            text = HeatmapDayInitials[i],
-                            color = p.textDim,
-                            fontSize = 8.sp,
-                            lineHeight = heatmap.cellSize.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.height(heatmap.cellSize.dp)
-                        )
+    val levelsHash = remember(levels) { levels.contentHashCode() }
+    LaunchedEffect(levelsHash, colorMode) {
+        if (!hasLoadedOnce) return@LaunchedEffect
+        if (reducedMotion) {
+            prevLevels = levels
+            lastLevels = levels
+            crossfadeClock.snapTo(1f)
+            return@LaunchedEffect
+        }
+        prevLevels = lastLevels
+        lastLevels = levels
+        isCrossfade = true
+        crossfadeClock.snapTo(0f)
+        crossfadeClock.animateTo(1f, tween(durationMillis = 300, easing = StandardCubic))
+    }
+
+    val cellSizeDp = 14.dp
+    val gapDp = 3.dp
+    val totalW = cellSizeDp * cols + gapDp * (cols - 1)
+    val totalH = cellSizeDp * rows + gapDp * (rows - 1)
+
+    Column {
+        if (heatmap.showLabels) {
+            Text(
+                text = "aktivitas commit · 8 minggu",
+                color = Zinc500,
+                fontSize = 8.5.sp,
+                fontFamily = FontFamily.Monospace
+            )
+            Spacer(Modifier.height(6.dp))
+        }
+        Spacer(
+            modifier = Modifier
+                .width(totalW)
+                .height(totalH)
+                .drawWithCache {
+                    val cellPx = cellSizeDp.toPx()
+                    val gapPx = gapDp.toPx()
+                    val stepPx = cellPx + gapPx
+                    val radius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                    val borderStroke = Stroke(width = 1.dp.toPx())
+                    val cellSize = Size(cellPx, cellPx)
+                    onDrawBehind {
+                        val elapsedMs = waveClock.value
+                        val fadeT = crossfadeClock.value.coerceIn(0f, 1f)
+                        for (idx in 0 until 56) {
+                            val r = idx / cols
+                            val c = idx % cols
+                            val delayMs = if (loadMode == HeatmapLoadMode.RANDOM_WAVE) {
+                                shuffleRanks[idx] * 10f
+                            } else {
+                                (r + c) * 12f
+                            }
+                            val localT = ((elapsedMs - delayMs) / 260f).coerceIn(0f, 1f)
+                            val waveAlpha = if (isCrossfade || instantMode) 1f else StandardCubic.transform(localT)
+                            val targetLvl = if (hasData) levels[idx].coerceIn(0, 4) else 0
+                            val targetColor = if (hasData) labPalette.hmLevels[targetLvl] else labPalette.dimHm
+                            val drawColor = if (isCrossfade && hasData) {
+                                val oldLvl = prevLevels[idx].coerceIn(0, 4)
+                                val oldColor = labPalette.hmLevels[oldLvl]
+                                androidx.compose.ui.graphics.lerp(oldColor, targetColor, fadeT)
+                            } else {
+                                targetColor
+                            }
+                            val topLeft = Offset(c * stepPx, r * stepPx)
+                            drawRoundRect(
+                                color = drawColor,
+                                topLeft = topLeft,
+                                size = cellSize,
+                                cornerRadius = radius,
+                                alpha = waveAlpha
+                            )
+                            drawRoundRect(
+                                color = CellBorderColor,
+                                topLeft = topLeft,
+                                size = cellSize,
+                                cornerRadius = radius,
+                                style = borderStroke,
+                                alpha = waveAlpha
+                            )
+                        }
                     }
                 }
-            }
-            Box(modifier = Modifier.horizontalScroll(scrollState)) {
-                Spacer(
-                    modifier = Modifier
-                        .width(gridWidthDp)
-                        .height(gridHeightDp)
-                        .drawWithCache {
-                            val cellPx = heatmap.cellSize.dp.toPx()
-                            val gapPx = heatmap.cellGap.dp.toPx()
-                            val stepPx = cellPx + gapPx
-                            val cellSizeObj = Size(cellPx, cellPx)
-                            val radiusObj = CornerRadius(heatmap.cellCornerRadius.dp.toPx(), heatmap.cellCornerRadius.dp.toPx())
-                            onDrawBehind {
-                                for (w in 0 until weeks) {
-                                    val x = w * stepPx
-                                    for (d in 0 until 7) {
-                                        val raw = flatValues[w * 7 + d]
-                                        val fill = if (raw <= 0) {
-                                            emptyCellColor
-                                        } else {
-                                            val level = ((raw.toFloat() / maxLevel.toFloat()) * 4f).roundToInt().coerceIn(1, 4)
-                                            if (useGreen) GitGreenLevels[level - 1] else monoPalette[level - 1]
-                                        }
-                                        drawRoundRect(
-                                            color = fill,
-                                            topLeft = Offset(x, d * stepPx),
-                                            size = cellSizeObj,
-                                            cornerRadius = radiusObj
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                )
-            }
-        }
+        )
         if (heatmap.showLabels) {
-            Spacer(Modifier.height(5.dp))
-            val startLabel = remember(todayEpochDay, weeks) {
-                Formatters.shortDate(todayEpochDay - (weeks * 7L - 1L))
-            }
-            val metricLabel = heatmap.metricSource.label.lowercase(IdLocale)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = startLabel,
-                    color = p.textDim,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = "${weeks}m · $metricLabel",
-                    color = p.textMuted,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = "kini",
-                    color = p.textDim,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "56 hari terakhir",
+                color = Zinc600,
+                fontSize = 8.sp,
+                fontFamily = FontFamily.Monospace
+            )
         }
     }
 }
@@ -683,283 +1164,328 @@ private fun GitDiffWidget(
     transactions: List<Transaction>,
     todayEpochDay: Long,
     isSimulation: Boolean,
-    p: GitHubPalette
+    hasData: Boolean,
+    durationMs: Int,
+    reducedMotion: Boolean,
+    replayTrigger: Int,
+    simulationOverride: SimulationDataOverride?,
+    labPalette: MotionLabPalette
 ) {
-    val totals = remember(transactions, todayEpochDay, isSimulation) {
+    val totals = remember(transactions, todayEpochDay, isSimulation, simulationOverride) {
         if (isSimulation) {
-            GitDiffTotals(income = 7_250_000L, expense = 2_890_000L)
+            GitDiffTotals(
+                income = simulationOverride?.inflow ?: 4_850_000L,
+                expense = simulationOverride?.outflow ?: 1_430_000L
+            )
         } else {
-            val start = todayEpochDay - 6L
-            var income = 0L
-            var expense = 0L
+            val start = todayEpochDay - 29L
+            var inc = 0L
+            var exp = 0L
             for (i in transactions.indices) {
                 val tx = transactions[i]
                 if (tx.dateEpochDay in start..todayEpochDay) {
                     when (tx.kind) {
-                        TransactionKind.INCOME -> income += tx.amount
-                        TransactionKind.EXPENSE -> expense += tx.amount
+                        TransactionKind.INCOME -> inc += tx.amount
+                        TransactionKind.EXPENSE -> exp += tx.amount
                         TransactionKind.TRANSFER -> Unit
                     }
                 }
             }
-            GitDiffTotals(income = income, expense = expense)
+            GitDiffTotals(income = inc, expense = exp)
         }
     }
-    val income = totals.income
-    val expense = totals.expense
-    val totalFlow = (income + expense).coerceAtLeast(1L)
-    val net = income - expense
-    val incomeRatio = if (income + expense == 0L) 0f else income.toFloat() / totalFlow.toFloat()
-    val expenseRatio = if (income + expense == 0L) 0f else expense.toFloat() / totalFlow.toFloat()
-    val savingsPct = if (income > 0L) ((net.toDouble() / income.toDouble()) * 100.0) else 0.0
+    val inflow = if (hasData) totals.income else 0L
+    val outflow = if (hasData) totals.expense else 0L
+    val total = inflow + outflow
+    val targetInPct = if (total > 0L) ((inflow.toDouble() / total.toDouble()) * 100.0).roundToInt() else 0
+    val targetOutPct = if (total > 0L) 100 - targetInPct else 0
+    val net = inflow - outflow
 
-    val useAccent = colorMode == WidgetColorMode.GIT_ACCENT
-    val inColor = if (useAccent) p.success else p.textPrimary
-    val outColor = if (useAccent) p.danger else p.textSecondary
-    val outBarColor = outColor.copy(alpha = if (useAccent) 0.9f else 0.45f)
-    val hairlineColor = p.hairline
+    val targetInFrac = targetInPct / 100f
+    val targetOutFrac = targetOutPct / 100f
 
-    val inPrefix = if (diff.showPrefixSymbols) "+" else ""
-    val outPrefix = if (diff.showPrefixSymbols) "-" else ""
-    val inText = if (diff.valueMode == GitDiffValueMode.NOMINAL) {
-        "$inPrefix${Formatters.rupiah(income)}"
-    } else {
-        "$inPrefix${(incomeRatio * 100f).roundToInt()}%"
+    val posColor by animateColorAsState(
+        targetValue = labPalette.pos,
+        animationSpec = if (reducedMotion) snap() else tween(280),
+        label = "diffPosColor"
+    )
+    val negColor by animateColorAsState(
+        targetValue = labPalette.neg,
+        animationSpec = if (reducedMotion) snap() else tween(280),
+        label = "diffNegColor"
+    )
+
+    val loadClock = remember { Animatable(if (reducedMotion) durationMs.toFloat() else 0f) }
+    val inFracAnim = remember { Animatable(if (reducedMotion) targetInFrac else 0f) }
+    val outFracAnim = remember { Animatable(if (reducedMotion) targetOutFrac else 0f) }
+    var hasLoadedOnce by remember { mutableStateOf(false) }
+
+    val loadKey = "$hasData-$isSimulation-$replayTrigger"
+    LaunchedEffect(loadKey, reducedMotion) {
+        if (reducedMotion) {
+            loadClock.snapTo(durationMs.toFloat())
+            inFracAnim.snapTo(targetInFrac)
+            outFracAnim.snapTo(targetOutFrac)
+            hasLoadedOnce = true
+            return@LaunchedEffect
+        }
+        hasLoadedOnce = false
+        loadClock.snapTo(0f)
+        inFracAnim.snapTo(0f)
+        outFracAnim.snapTo(0f)
+        loadClock.animateTo(durationMs.toFloat(), tween(durationMillis = durationMs, easing = LinearEasing))
+        inFracAnim.snapTo(targetInFrac)
+        outFracAnim.snapTo(targetOutFrac)
+        hasLoadedOnce = true
     }
-    val outText = if (diff.valueMode == GitDiffValueMode.NOMINAL) {
-        "$outPrefix${Formatters.rupiah(expense)}"
-    } else {
-        "$outPrefix${(expenseRatio * 100f).roundToInt()}%"
+
+    LaunchedEffect(targetInFrac, targetOutFrac) {
+        if (!hasLoadedOnce) return@LaunchedEffect
+        if (reducedMotion) {
+            inFracAnim.snapTo(targetInFrac)
+            outFracAnim.snapTo(targetOutFrac)
+        } else {
+            inFracAnim.animateTo(targetInFrac, tween(durationMillis = 420, easing = StandardCubic))
+            outFracAnim.animateTo(targetOutFrac, tween(durationMillis = 420, easing = StandardCubic))
+        }
     }
 
-    val containerModifier = if (diff.borderStyle == GitDiffBorderStyle.HAIRLINE) {
-        Modifier
-            .fillMaxWidth()
-            .border(0.75.dp, p.hairline, RoundedCornerShape(3.dp))
-            .padding(horizontal = 10.dp, vertical = 9.dp)
-    } else {
-        Modifier.fillMaxWidth()
-    }
-
-    Column(modifier = containerModifier) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Text(
-            text = "diff 7h terakhir",
-            color = p.textDim,
-            fontSize = 9.sp,
+            text = "git diff --stat · jan",
+            color = Zinc500,
+            fontSize = 8.5.sp,
             fontFamily = FontFamily.Monospace
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(8.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = inText,
-                color = inColor,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = outText,
-                color = outColor,
-                fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Text(text = if (diff.showPrefixSymbols) "+ " else "", color = posColor, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, style = MonoTabular)
+                Text(text = Formatters.rupiah(inflow), color = Zinc200, fontSize = 10.5.sp, style = MonoTabular, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(text = "$targetInPct%", color = Zinc500, fontSize = 9.sp, style = MonoTabular)
         }
-        if (diff.displayFormat == GitDiffDisplayFormat.PROPORTIONAL_BAR) {
-            Spacer(Modifier.height(7.dp))
-            Spacer(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .drawWithCache {
-                        val fullRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        val segRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                        val gap = if (income > 0L && expense > 0L) 2.dp.toPx() else 0f
-                        val usableW = (size.width - gap).coerceAtLeast(1f)
-                        val inSize = Size(usableW * incomeRatio, size.height)
-                        val outOffset = Offset(inSize.width + gap, 0f)
-                        val outSize = Size(usableW * expenseRatio, size.height)
-                        onDrawBehind {
-                            if (income == 0L && expense == 0L) {
-                                drawRoundRect(color = hairlineColor, cornerRadius = fullRadius, size = size)
-                            } else {
-                                if (inSize.width > 0f) {
-                                    drawRoundRect(color = inColor, topLeft = Offset.Zero, size = inSize, cornerRadius = segRadius)
-                                }
-                                if (outSize.width > 0f) {
-                                    drawRoundRect(color = outBarColor, topLeft = outOffset, size = outSize, cornerRadius = segRadius)
-                                }
-                            }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                Text(text = if (diff.showPrefixSymbols) "- " else "", color = negColor, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, style = MonoTabular)
+                Text(text = Formatters.rupiah(outflow), color = Zinc400, fontSize = 10.5.sp, style = MonoTabular, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Text(text = "$targetOutPct%", color = Zinc600, fontSize = 9.sp, style = MonoTabular)
+        }
+        Spacer(Modifier.height(8.dp))
+        Spacer(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .drawWithCache {
+                    val gap = 2.dp.toPx()
+                    onDrawBehind {
+                        drawRect(color = TrackBgColor, size = size)
+                        val curIn = if (hasLoadedOnce) {
+                            inFracAnim.value
+                        } else {
+                            val t = StandardCubic.transform((loadClock.value / durationMs.toFloat()).coerceIn(0f, 1f))
+                            targetInFrac * t
+                        }
+                        val curOut = if (hasLoadedOnce) {
+                            outFracAnim.value
+                        } else {
+                            val t = StandardCubic.transform((loadClock.value / durationMs.toFloat()).coerceIn(0f, 1f))
+                            targetOutFrac * t
+                        }
+                        val usableW = (size.width - gap).coerceAtLeast(0f)
+                        val inW = usableW * curIn.coerceIn(0f, 1f)
+                        val outW = usableW * curOut.coerceIn(0f, 1f)
+                        if (inW > 0f) {
+                            drawRect(color = posColor, topLeft = Offset.Zero, size = Size(inW, size.height))
+                        }
+                        if (outW > 0f) {
+                            val outX = if (inW > 0f) inW + gap else 0f
+                            drawRect(color = negColor, topLeft = Offset(outX, 0f), size = Size(outW, size.height))
                         }
                     }
-            )
-        }
+                }
+        )
+        Spacer(Modifier.height(8.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .graphicsLayer {
+                    val hlDur = (durationMs * 0.8f).roundToInt().coerceAtLeast(1)
+                    val t = if (reducedMotion || hasLoadedOnce) 1f else StandardCubic.transform((loadClock.value / hlDur.toFloat()).coerceIn(0f, 1f))
+                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                    scaleX = t
+                }
+                .background(Hairline16)
+        )
         if (diff.showNetDelta) {
-            Spacer(Modifier.height(7.dp))
-            if (diff.borderStyle == GitDiffBorderStyle.HAIRLINE) {
-                HorizontalDivider(thickness = 0.75.dp, color = p.hairline)
-                Spacer(Modifier.height(6.dp))
-            }
-            val netSign = if (net > 0L) "+" else ""
-            val ratioText = String.format(IdLocale, "%.0f%%", savingsPct)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "net $netSign${Formatters.rupiah(net)}",
-                    color = if (useAccent && net > 0L) p.success else if (useAccent && net < 0L) p.danger else p.textSecondary,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = "rasio $ratioText",
-                    color = p.textMuted,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "net ${if (net >= 0L) "+" else "-"}${Formatters.rupiah(abs(net))}",
+                color = Zinc500,
+                fontSize = 8.5.sp,
+                style = MonoTabular
+            )
         }
     }
 }
 
-private data class BranchRowItem(
-    val name: String,
-    val balance: Long,
-    val commits: Int,
-    val isMain: Boolean
-)
-
 @Composable
 private fun BranchesWidget(
     branches: BranchesWidgetConfig,
-    colorMode: WidgetColorMode,
     snapshot: LedgerSnapshot,
     transactions: List<Transaction>,
     vaultBalances: Map<String, Long>,
     isSimulation: Boolean,
-    p: GitHubPalette
+    hasData: Boolean,
+    durationMs: Int,
+    reducedMotion: Boolean,
+    replayTrigger: Int,
+    simulationOverride: SimulationDataOverride?
 ) {
-    val rows = remember(snapshot.vaults, transactions, vaultBalances, branches, isSimulation) {
-        if (isSimulation) {
-            val sim = listOf(
-                BranchRowItem("main", 5_070_000L, 12, true),
-                BranchRowItem("bca", 4_500_000L, 6, false),
-                BranchRowItem("gopay", 350_000L, 4, false),
-                BranchRowItem("cash", 220_000L, 2, false)
+    val rows = remember(snapshot.vaults, transactions, vaultBalances, branches.maxBranches, isSimulation, hasData, simulationOverride) {
+        if (!hasData) {
+            listOf(BranchRowItem("main", "main", 0L, true))
+        } else if (isSimulation) {
+            val sim = simulationOverride?.branches ?: listOf(
+                "Operasional" to 1_850_000L,
+                "Tabungan" to 1_120_000L,
+                "Konsumsi" to 450_000L
             )
-            if (!branches.includeSubCategories) sim.take(1) else sim.take(branches.maxBranches)
+            sim.map { BranchRowItem(it.first.lowercase(IdLocale), it.first, it.second, false) }
+                .sortedByDescending { it.balance }
+                .take(branches.maxBranches)
         } else {
-            val totalBalance = vaultBalances.values.sum()
-            val mainRow = BranchRowItem("main", totalBalance, transactions.size, true)
-            if (!branches.includeSubCategories) {
-                listOf(mainRow)
+            val activeVaults = snapshot.vaults.filter { !it.archived }
+            if (activeVaults.isEmpty()) {
+                listOf(BranchRowItem("main", "main", vaultBalances.values.sum(), true))
             } else {
-                val activeVaults = snapshot.vaults.filter { !it.archived }
-                val vaultItems = activeVaults.map { vault ->
-                    var commitCount = 0
-                    for (i in transactions.indices) {
-                        val tx = transactions[i]
-                        if (tx.vaultId == vault.id || tx.targetVaultId == vault.id) commitCount++
-                    }
-                    BranchRowItem(vault.name.lowercase(IdLocale), vaultBalances[vault.id] ?: 0L, commitCount, false)
-                }.sortedByDescending { abs(it.balance) }
-                (listOf(mainRow) + vaultItems).take(branches.maxBranches)
+                activeVaults.map { vault ->
+                    BranchRowItem(vault.id, vault.name, vaultBalances[vault.id] ?: 0L, false)
+                }.sortedByDescending { it.balance }.take(branches.maxBranches)
             }
         }
     }
-    val totalAbs = remember(rows) {
-        var subSum = 0L
-        for (i in rows.indices) {
-            if (!rows[i].isMain) subSum += abs(rows[i].balance)
-        }
-        when {
-            subSum > 0L -> subSum
-            rows.isNotEmpty() && abs(rows[0].balance) > 0L -> abs(rows[0].balance)
-            else -> 1L
-        }
-    }
-    val accent = if (colorMode == WidgetColorMode.GIT_ACCENT) p.success else p.textPrimary
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        for (idx in rows.indices) {
-            val row = rows[idx]
-            val isLast = idx == rows.lastIndex
-            val metricText = when (branches.sideMetric) {
-                BranchSideMetric.BALANCE -> Formatters.rupiah(row.balance)
-                BranchSideMetric.PERCENTAGE -> {
-                    val pct = if (row.isMain) 100 else ((abs(row.balance).toDouble() / totalAbs.toDouble()) * 100.0).roundToInt()
-                    "$pct%"
-                }
-                BranchSideMetric.COMMIT_COUNT -> "${row.commits} commit"
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
-                ) {
-                    if (branches.connectorStyle == BranchConnectorStyle.TREE) {
-                        val connector = when {
-                            row.isMain -> "●"
-                            isLast -> "└─"
-                            else -> "├─"
+    val rowHeight = 26.dp
+    val totalHeight = rowHeight * rows.size
+    val spineDurMs = (durationMs * 0.55f).roundToInt().coerceAtLeast(1)
+    val totalDrawMs = max(spineDurMs, 200 + (rows.size * 2 - 1).coerceAtLeast(0) * 40 + 220)
+    val drawClock = remember { Animatable(if (reducedMotion) totalDrawMs.toFloat() else 0f) }
+
+    val loadKey = "$hasData-$isSimulation-$replayTrigger-${branches.maxBranches}"
+    LaunchedEffect(loadKey, reducedMotion) {
+        if (reducedMotion) {
+            drawClock.snapTo(totalDrawMs.toFloat())
+            return@LaunchedEffect
+        }
+        drawClock.snapTo(0f)
+        drawClock.animateTo(totalDrawMs.toFloat(), tween(durationMillis = totalDrawMs, easing = LinearEasing))
+    }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = if (!hasData) "git branch -v" else "main · ${rows.size} kategori",
+            color = Zinc500,
+            fontSize = 8.5.sp,
+            fontFamily = FontFamily.Monospace
+        )
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(totalHeight)
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(start = 4.dp, top = 4.dp, bottom = 8.dp)
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val t = if (reducedMotion) 1f else StandardCubic.transform((drawClock.value / spineDurMs.toFloat()).coerceIn(0f, 1f))
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        scaleY = t
+                    }
+                    .background(SpineColor)
+            )
+            rows.forEachIndexed { idx, row ->
+                key(row.id) {
+                    val targetY by animateDpAsState(
+                        targetValue = rowHeight * idx,
+                        animationSpec = if (reducedMotion) snap() else tween(durationMillis = 360, easing = StandardCubic),
+                        label = "branchRowY_${row.id}"
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(rowHeight)
+                            .offset { IntOffset(0, targetY.roundToPx()) },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(start = 4.dp)
+                                    .width(12.dp)
+                                    .height(1.dp)
+                                    .graphicsLayer {
+                                        val delay = 120f + idx * 75f
+                                        val t = if (reducedMotion) 1f else StandardCubic.transform(((drawClock.value - delay) / 240f).coerceIn(0f, 1f))
+                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                        scaleX = t
+                                    }
+                                    .background(SpineColor)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (idx == 0) FgPrimary else PureOledBlack)
+                                    .then(if (idx == 0) Modifier else Modifier.border(1.dp, Zinc400, CircleShape))
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = row.name,
+                                color = Zinc200,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.graphicsLayer {
+                                    val delay = 200f + (idx * 2) * 40f
+                                    alpha = if (reducedMotion) 1f else StandardCubic.transform(((drawClock.value - delay) / 220f).coerceIn(0f, 1f))
+                                }
+                            )
                         }
                         Text(
-                            text = connector,
-                            color = if (row.isMain) accent else p.textDim,
+                            text = if (row.isMain && !hasData) "Rp 0,00" else Formatters.rupiah(row.balance),
+                            color = Zinc400,
                             fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            modifier = Modifier.width(20.dp)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 7.dp)
-                                .size(if (row.isMain) 5.dp else 4.dp)
-                                .clip(RoundedCornerShape(1.dp))
-                                .background(if (row.isMain) accent else p.textDim)
+                            style = MonoTabular,
+                            maxLines = 1,
+                            modifier = Modifier.graphicsLayer {
+                                val delay = 200f + (idx * 2 + 1) * 40f
+                                alpha = if (reducedMotion) 1f else StandardCubic.transform(((drawClock.value - delay) / 220f).coerceIn(0f, 1f))
+                            }
                         )
                     }
-                    Text(
-                        text = row.name,
-                        color = if (row.isMain) p.textPrimary else p.textSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = if (row.isMain) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-                Text(
-                    text = metricText,
-                    color = if (row.isMain) accent else p.textMuted,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1
-                )
             }
-        }
-        if (!isSimulation && snapshot.vaults.isEmpty()) {
-            Text(
-                text = "cabang kosong · tambah vault",
-                color = p.textDim,
-                fontSize = 9.sp,
-                fontFamily = FontFamily.Monospace
-            )
         }
     }
 }
@@ -983,8 +1509,7 @@ private fun buildLiveSparklinePoints(
         if (tx.dateEpochDay < startDay) {
             baseline += delta
         } else if (tx.dateEpochDay in startDay..todayEpochDay) {
-            val idx = (tx.dateEpochDay - startDay).toInt()
-            dailyDelta[idx] += delta
+            dailyDelta[(tx.dateEpochDay - startDay).toInt()] += delta
         }
     }
     val result = FloatArray(pointsCount)
@@ -1018,15 +1543,29 @@ private fun buildSimulationSparklinePoints(samplePoints: List<Int>, targetCount:
     return result
 }
 
-private fun buildLiveHeatmapArray(
+private fun resampleFloatArray(src: FloatArray, targetCount: Int): FloatArray {
+    if (src.isEmpty()) return FloatArray(targetCount)
+    if (src.size == targetCount) return src.copyOf()
+    val out = FloatArray(targetCount)
+    val lastIdx = src.lastIndex
+    val denom = max(1, targetCount - 1).toFloat()
+    for (i in 0 until targetCount) {
+        val pos = (i / denom) * lastIdx
+        val lo = pos.toInt().coerceIn(0, lastIdx)
+        val hi = (lo + 1).coerceIn(0, lastIdx)
+        out[i] = src[lo] + (src[hi] - src[lo]) * (pos - lo)
+    }
+    return out
+}
+
+private fun buildLiveHeatmapLevels(
     transactions: List<Transaction>,
     todayEpochDay: Long,
-    weeks: Int,
     metricSource: HeatmapMetricSource
 ): IntArray {
-    val totalDays = weeks * 7
-    val startDay = todayEpochDay - (totalDays - 1).toLong()
-    val dailyTotals = LongArray(totalDays)
+    val startDay = todayEpochDay - 55L
+    val totals = LongArray(56)
+    var maxVal = 1L
     for (i in transactions.indices) {
         val tx = transactions[i]
         if (tx.dateEpochDay in startDay..todayEpochDay) {
@@ -1035,42 +1574,14 @@ private fun buildLiveHeatmapArray(
                 HeatmapMetricSource.COMMIT_COUNT -> 1L
                 HeatmapMetricSource.INCOME -> if (tx.kind == TransactionKind.INCOME) tx.amount else 0L
                 HeatmapMetricSource.EXPENSE -> if (tx.kind == TransactionKind.EXPENSE) tx.amount else 0L
-                HeatmapMetricSource.NET_FLOW -> when (tx.kind) {
-                    TransactionKind.INCOME -> tx.amount
-                    TransactionKind.EXPENSE -> tx.amount
-                    TransactionKind.TRANSFER -> 0L
-                }
+                HeatmapMetricSource.NET_FLOW -> if (tx.kind == TransactionKind.TRANSFER) 0L else tx.amount
             }
-            dailyTotals[idx] += add
+            totals[idx] += add
+            if (totals[idx] > maxVal) maxVal = totals[idx]
         }
     }
-    return IntArray(totalDays) { idx ->
-        val raw = dailyTotals[idx]
-        if (metricSource == HeatmapMetricSource.COMMIT_COUNT) {
-            raw.toInt()
-        } else {
-            (raw / 1000L).toInt().coerceAtLeast(if (raw > 0L) 1 else 0)
-        }
-    }
-}
-
-private fun buildSimulationHeatmapArray(weeks: Int): IntArray {
-    val pattern = intArrayOf(
-        0, 1, 0, 2, 1, 0, 0,
-        1, 0, 3, 1, 2, 1, 0,
-        0, 2, 1, 0, 3, 2, 1,
-        2, 1, 4, 2, 1, 0, 1
-    )
-    val totalDays = weeks * 7
-    return IntArray(totalDays) { idx -> pattern[idx % pattern.size] }
-}
-
-private fun parseHexColorOrFallback(hex: String, fallback: Color): Color {
-    return try {
-        val cleaned = hex.trim().removePrefix("#")
-        if (cleaned.length != 6) return fallback
-        Color((0xFF000000L or cleaned.toLong(16)).toInt())
-    } catch (_: Exception) {
-        fallback
+    return IntArray(56) { idx ->
+        val raw = totals[idx]
+        if (raw <= 0L) 0 else ((raw.toFloat() / maxVal.toFloat()) * 4f).roundToInt().coerceIn(1, 4)
     }
 }

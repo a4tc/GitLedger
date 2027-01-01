@@ -1,5 +1,11 @@
 package com.gitledger.app.ui
 
+import kotlin.math.roundToLong
+
+import androidx.compose.ui.draw.drawBehind
+
+import androidx.compose.animation.core.Animatable
+
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
@@ -496,20 +502,6 @@ private fun LeftRail(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             GitLedgerLogo(size = 22.dp, color = p.textPrimary, strokeWidth = 1.dp)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Git",
-                color = p.textPrimary,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                lineHeight = 12.sp
-            )
-            Text(
-                text = "Ledger",
-                color = p.textSecondary,
-                fontSize = 9.sp,
-                lineHeight = 11.sp
-            )
             Spacer(Modifier.height(8.dp))
             Text(
                 text = shortHash,
@@ -716,16 +708,21 @@ private fun OverviewScreen(
     val today = remember { LocalDate.now().toEpochDay() }
     var feedScope by remember { mutableStateOf(FeedScope.ALL) }
     var heroMenuOpen by remember { mutableStateOf(false) }
+    val deviceReducedMotion = rememberReducedMotionEnabled()
+    val reducedMotion = state.summaryWidgetConfig.motion.respectReducedMotion && deviceReducedMotion
+    val motionConfig = state.summaryWidgetConfig.motion
+    val motionEasing = rememberMotionEasing(motionConfig.easing)
+    val motionDurationMs = effectiveDurationMs(motionConfig.durationMs, reducedMotion)
     var heroEntered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { heroEntered = true }
     val heroAlpha by animateFloatAsState(
-        targetValue = if (heroEntered) 1f else 0f,
-        animationSpec = tween(durationMillis = 420, easing = FastOutSlowInEasing),
+        targetValue = if (heroEntered || reducedMotion) 1f else 0f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 420, easing = FastOutSlowInEasing),
         label = "heroBalanceAlpha"
     )
     val heroOffsetY by animateFloatAsState(
-        targetValue = if (heroEntered) 0f else 42f,
-        animationSpec = tween(durationMillis = 480, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)),
+        targetValue = if (heroEntered || reducedMotion) 0f else 42f,
+        animationSpec = tween(durationMillis = if (reducedMotion) 0 else 480, easing = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)),
         label = "heroBalanceOffsetY"
     )
 
@@ -739,6 +736,37 @@ private fun OverviewScreen(
         state.vaultBalances[selectedVault.id] ?: 0L
     } else {
         state.availableCash
+    }
+    val heroRollAnim = remember { Animatable(heroCash.toFloat()) }
+    LaunchedEffect(heroCash, motionConfig.counterRoll, motionDurationMs, reducedMotion) {
+        if (reducedMotion || !motionConfig.counterRoll || motionDurationMs <= 0) {
+            heroRollAnim.snapTo(heroCash.toFloat())
+        } else {
+            heroRollAnim.animateTo(
+                targetValue = heroCash.toFloat(),
+                animationSpec = tween(durationMillis = if (reducedMotion) 0 else 400, easing = EaseOutQuart)
+            )
+        }
+    }
+    var seenTxIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var initializedTxIds by remember { mutableStateOf(false) }
+    var flashTxId by remember { mutableStateOf<Long?>(null) }
+    val insertFlashAlpha = remember { Animatable(0f) }
+    LaunchedEffect(state.snapshot.transactions, motionConfig.insertFlash, reducedMotion) {
+        val currentIds = state.snapshot.transactions.map { it.id }.toSet()
+        if (!initializedTxIds) {
+            seenTxIds = currentIds
+            initializedTxIds = true
+        } else {
+            val addedId = currentIds.firstOrNull { it !in seenTxIds }
+            seenTxIds = currentIds
+            if (addedId != null && motionConfig.insertFlash && !reducedMotion) {
+                flashTxId = addedId
+                insertFlashAlpha.snapTo(1f)
+                insertFlashAlpha.animateTo(0f, tween(durationMillis = 900, easing = StandardCubic))
+                flashTxId = null
+            }
+        }
     }
 
     val weeklyStats = remember(state.snapshot.transactions, today) {
@@ -896,27 +924,32 @@ private fun OverviewScreen(
 
             Spacer(Modifier.height(14.dp))
 
+            val displayedHeroCash = if (motionConfig.counterRoll && !reducedMotion) {
+                heroRollAnim.value.roundToLong()
+            } else {
+                heroCash
+            }
             AnimatedContent(
-                targetState = Pair(heroCash, state.balanceVisible),
-                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                targetState = state.balanceVisible,
+                transitionSpec = { fadeIn(tween(if (reducedMotion) 0 else 180)) togetherWith fadeOut(tween(if (reducedMotion) 0 else 120)) },
                 label = "heroBalance",
                 modifier = Modifier.graphicsLayer {
                     alpha = heroAlpha
                     translationY = heroOffsetY
                 }
-            ) { (cash, visible) ->
+            ) { visible ->
                 Row(
                     verticalAlignment = Alignment.Bottom,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (cash < 0 && visible) "-Rp" else "Rp",
+                        text = if (displayedHeroCash < 0 && visible) "-Rp" else "Rp",
                         color = p.textSecondary,
                         fontSize = 19.sp,
                         fontWeight = FontWeight.Light,
                         modifier = Modifier.padding(bottom = 7.dp, end = 6.dp)
                     )
-                    val formatted = if (visible) Formatters.rupiahNumber(cash, includeDecimals = true) else "••••••••"
+                    val formatted = if (visible) Formatters.rupiahNumber(displayedHeroCash, includeDecimals = true) else "••••••"
                     val heroSize = when {
                         formatted.length >= 16 -> 29.sp
                         formatted.length >= 13 -> 34.sp
@@ -924,7 +957,7 @@ private fun OverviewScreen(
                     }
                     Text(
                         text = formatted,
-                        color = if (cash < 0 && visible) p.danger else p.textPrimary,
+                        color = if (displayedHeroCash < 0 && visible) p.danger else p.textPrimary,
                         fontSize = heroSize,
                         fontWeight = FontWeight.Light,
                         letterSpacing = (-1.1).sp,
@@ -1003,6 +1036,10 @@ private fun OverviewScreen(
                 selectedDay = state.selectedDay,
                 transactions = baseTxs,
                 debtSummaries = state.debtSummaries,
+                calendarGlide = motionConfig.calendarGlide,
+                calendarGlideDampingRatio = motionConfig.calendarGlideDampingRatio,
+                calendarGlideStiffness = motionConfig.calendarGlideStiffness,
+                reducedMotion = reducedMotion,
                 onSelectDay = vm::selectDay,
                 onShiftMonth = vm::shiftMonth,
                 onOpenDebts = vm::openDebts
@@ -1094,7 +1131,29 @@ private fun OverviewScreen(
             }
         } else {
             items(entries, key = { it.key }, contentType = { if (it is FeedEntry.Tx) "tx" else "debt" }) { entry ->
-                Column(modifier = Modifier.animateItem(fadeInSpec = tween(180), fadeOutSpec = tween(120))) {
+                val isFlashing = entry is FeedEntry.Tx && entry.tx.id == flashTxId
+                val flashColor = p.focus
+                Column(
+                    modifier = Modifier
+                        .animateItem(
+                            fadeInSpec = tween(if (reducedMotion) 0 else 280, easing = StandardCubic),
+                            fadeOutSpec = tween(if (reducedMotion) 0 else 120)
+                        )
+                        .drawBehind {
+                            if (isFlashing) {
+                                val a = insertFlashAlpha.value * 0.14f
+                                if (a > 0f) {
+                                    drawRect(color = Color(0xFFF4F4F5).copy(alpha = insertFlashAlpha.value * 0.11f))
+                                    val barInset = 4.dp.toPx()
+                                    drawRect(
+                                        color = Color(0xFFF4F4F5).copy(alpha = insertFlashAlpha.value),
+                                        topLeft = androidx.compose.ui.geometry.Offset(0f, barInset),
+                                        size = androidx.compose.ui.geometry.Size(2.dp.toPx(), (size.height - barInset * 2f).coerceAtLeast(0f))
+                                    )
+                                }
+                            }
+                        }
+                ) {
                 when (entry) {
                     is FeedEntry.Tx -> {
                         val tx = entry.tx

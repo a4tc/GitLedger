@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -52,6 +53,14 @@ import com.gitledger.app.domain.SparklineCurve
 import com.gitledger.app.domain.SparklineLineDash
 import com.gitledger.app.domain.SparklineNodeStyle
 import com.gitledger.app.domain.SummaryWidgetConfig
+import com.gitledger.app.domain.WidgetIdleMode
+import com.gitledger.app.domain.SparklineLoadMode
+import com.gitledger.app.domain.HeatmapUpdateMode
+import com.gitledger.app.domain.HeatmapLoadMode
+import com.gitledger.app.domain.GitDiffUpdateMode
+import com.gitledger.app.domain.GitDiffLoadMode
+import com.gitledger.app.domain.BranchesUpdateMode
+import com.gitledger.app.domain.BranchesLoadMode
 import com.gitledger.app.domain.SummaryWidgetConfigCodec
 import com.gitledger.app.domain.SummaryWidgetPresets
 import com.gitledger.app.domain.SummaryWidgetType
@@ -62,6 +71,10 @@ import com.gitledger.app.domain.WidgetLayoutMode
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.random.Random
+import kotlin.math.max
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.LaunchedEffect
 
 private enum class ConfigPanelTab(val label: String) {
     WIDGET("Widget"),
@@ -94,7 +107,21 @@ fun SummaryWidgetSettingsPanel(
     val today = remember { LocalDate.now().toEpochDay() }
     var activeTab by remember { mutableStateOf(ConfigPanelTab.WIDGET) }
     var simulationMode by remember { mutableStateOf(true) }
+    var replayTrigger by remember { mutableIntStateOf(0) }
+    var autoLoop by remember { mutableStateOf(false) }
+    var compareAllMode by remember { mutableStateOf(false) }
+    var reducedMotionOverride by remember { mutableStateOf(false) }
+    var simulationOverride by remember { mutableStateOf<SimulationDataOverride?>(null) }
     var showImportDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(autoLoop, config.motion.durationMs, reducedMotionOverride, simulationMode) {
+        if (!autoLoop || reducedMotionOverride || !simulationMode) return@LaunchedEffect
+        val intervalMs = max(1200L, config.motion.durationMs.toLong() + 1100L)
+        while (true) {
+            delay(intervalMs)
+            replayTrigger++
+        }
+    }
 
     val baseTxs = remember(state.snapshot.transactions, state.selectedVaultId) {
         if (state.selectedVaultId == null) {
@@ -208,18 +235,85 @@ fun SummaryWidgetSettingsPanel(
                         p = p,
                         onClick = { simulationMode = true }
                     )
+                    CompactSegmentChip(
+                        label = "Putar Ulang",
+                        selected = false,
+                        p = p,
+                        onClick = { replayTrigger++ }
+                    )
                 }
             }
             Spacer(Modifier.height(8.dp))
-            SummaryWidgetSlot(
-                config = config,
-                snapshot = state.snapshot,
-                transactions = baseTxs,
-                vaultBalances = state.vaultBalances,
-                weeklyMetrics = weeklyMetrics,
-                todayEpochDay = today,
-                isSimulation = simulationMode
-            )
+            if (compareAllMode) {
+                SummaryWidgetCompareGrid(
+                    config = config,
+                    snapshot = state.snapshot,
+                    transactions = baseTxs,
+                    vaultBalances = state.vaultBalances,
+                    todayEpochDay = today,
+                    isSimulation = simulationMode,
+                    replayTrigger = replayTrigger,
+                    reducedMotion = reducedMotionOverride,
+                    simulationOverride = simulationOverride
+                )
+            } else {
+                SummaryWidgetSlot(
+                    config = config,
+                    snapshot = state.snapshot,
+                    transactions = baseTxs,
+                    vaultBalances = state.vaultBalances,
+                    weeklyMetrics = weeklyMetrics,
+                    todayEpochDay = today,
+                    isSimulation = simulationMode,
+                    replayTrigger = replayTrigger,
+                    reducedMotionOverride = if (reducedMotionOverride) true else null,
+                    simulationOverride = simulationOverride
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                CompactSegmentChip(
+                    label = "Acak Data",
+                    selected = false,
+                    p = p,
+                    onClick = {
+                        simulationMode = true
+                        val rng = Random(System.nanoTime())
+                        simulationOverride = SimulationDataOverride(
+                            sparkPoints = List(config.sparkline.pointsCount) { (rng.nextInt(800, 4600) / 10) * 10 },
+                            heatmapLevels = IntArray(56) { rng.nextInt(0, 5) },
+                            inflow = rng.nextLong(240, 660) * 10_000L,
+                            outflow = rng.nextLong(80, 340) * 10_000L,
+                            branches = listOf(
+                                "Operasional" to rng.nextLong(30, 270) * 10_000L,
+                                "Tabungan" to rng.nextLong(30, 270) * 10_000L,
+                                "Konsumsi" to rng.nextLong(30, 270) * 10_000L
+                            )
+                        )
+                    }
+                )
+                CompactSegmentChip(
+                    label = if (autoLoop) "Loop: On" else "Loop: Off",
+                    selected = autoLoop,
+                    p = p,
+                    onClick = { autoLoop = !autoLoop }
+                )
+                CompactSegmentChip(
+                    label = if (compareAllMode) "Tunggal" else "Bandingkan 4×",
+                    selected = compareAllMode,
+                    p = p,
+                    onClick = { compareAllMode = !compareAllMode }
+                )
+                CompactSegmentChip(
+                    label = "Reduced",
+                    selected = reducedMotionOverride,
+                    p = p,
+                    onClick = { reducedMotionOverride = !reducedMotionOverride }
+                )
+            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -713,7 +807,151 @@ private fun StyleTabSection(
                 )
             }
         }
+        HorizontalDivider(thickness = 0.75.dp, color = p.hairline)
+        MotionControlsSection(config = config, p = p, onUpdate = onUpdate)
     }
+}
+
+@Composable
+private fun MotionControlsSection(
+    config: SummaryWidgetConfig,
+    p: GitHubPalette,
+    onUpdate: (SummaryWidgetConfig) -> Unit
+) {
+    val motion = config.motion
+    ControlGroupLabel("ANIMASI & MOTION", p)
+    when (config.activeWidget) {
+        SummaryWidgetType.SPARKLINE -> {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SparklineLoadMode.entries.forEach { mode ->
+                    CompactSegmentChip(
+                        label = mode.label,
+                        selected = motion.loadMode == mode,
+                        p = p,
+                        onClick = { onUpdate(config.copy(motion = motion.copy(loadMode = mode))) }
+                    )
+                }
+            }
+            ControlGroupLabel("UPDATE & IDLE", p)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                CompactSegmentChip(
+                    label = "Spring",
+                    selected = motion.updateMode == SparklineLoadMode.SPRING_MORPH,
+                    p = p,
+                    onClick = { onUpdate(config.copy(motion = motion.copy(updateMode = SparklineLoadMode.SPRING_MORPH))) }
+                )
+                CompactSegmentChip(
+                    label = "Draw",
+                    selected = motion.updateMode == SparklineLoadMode.COMMIT_DRAW,
+                    p = p,
+                    onClick = { onUpdate(config.copy(motion = motion.copy(updateMode = SparklineLoadMode.COMMIT_DRAW))) }
+                )
+                Spacer(Modifier.width(4.dp))
+                WidgetIdleMode.entries.forEach { idle ->
+                    CompactSegmentChip(
+                        label = idle.label,
+                        selected = motion.idleMode == idle,
+                        p = p,
+                        onClick = { onUpdate(config.copy(motion = motion.copy(idleMode = idle))) }
+                    )
+                }
+            }
+        }
+        SummaryWidgetType.HEATMAP -> {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HeatmapLoadMode.entries.forEach { mode ->
+                        CompactSegmentChip(
+                            label = mode.label,
+                            selected = motion.heatmapLoadMode == mode,
+                            p = p,
+                            onClick = { onUpdate(config.copy(motion = motion.copy(heatmapLoadMode = mode))) }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    HeatmapUpdateMode.entries.forEach { mode ->
+                        CompactSegmentChip(
+                            label = mode.label,
+                            selected = motion.heatmapUpdateMode == mode,
+                            p = p,
+                            onClick = { onUpdate(config.copy(motion = motion.copy(heatmapUpdateMode = mode))) }
+                        )
+                    }
+                }
+            }
+        }
+        SummaryWidgetType.GIT_DIFF -> {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                GitDiffLoadMode.entries.forEach { mode ->
+                    CompactSegmentChip(
+                        label = mode.label,
+                        selected = motion.gitDiffLoadMode == mode,
+                        p = p,
+                        onClick = { onUpdate(config.copy(motion = motion.copy(gitDiffLoadMode = mode))) }
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                GitDiffUpdateMode.entries.forEach { mode ->
+                    CompactSegmentChip(
+                        label = mode.label,
+                        selected = motion.gitDiffUpdateMode == mode,
+                        p = p,
+                        onClick = { onUpdate(config.copy(motion = motion.copy(gitDiffUpdateMode = mode))) }
+                    )
+                }
+            }
+        }
+        SummaryWidgetType.BRANCHES -> {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BranchesLoadMode.entries.forEach { mode ->
+                    CompactSegmentChip(
+                        label = mode.label,
+                        selected = motion.branchesLoadMode == mode,
+                        p = p,
+                        onClick = { onUpdate(config.copy(motion = motion.copy(branchesLoadMode = mode))) }
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                BranchesUpdateMode.entries.forEach { mode ->
+                    CompactSegmentChip(
+                        label = mode.label,
+                        selected = motion.branchesUpdateMode == mode,
+                        p = p,
+                        onClick = { onUpdate(config.copy(motion = motion.copy(branchesUpdateMode = mode))) }
+                    )
+                }
+            }
+        }
+        SummaryWidgetType.EMPTY -> Unit
+    }
+    CompactSlider(
+        label = "Durasi",
+        valueText = "${motion.durationMs}ms",
+        value = motion.durationMs.toFloat(),
+        range = 250f..900f,
+        onValueChange = { onUpdate(config.copy(motion = motion.copy(durationMs = it.roundToInt()))) },
+        p = p,
+        modifier = Modifier.fillMaxWidth()
+    )
+    TwoColumnToggleRow(
+        leftLabel = "Counter roll",
+        leftValue = motion.counterRoll,
+        onLeftToggle = { onUpdate(config.copy(motion = motion.copy(counterRoll = !motion.counterRoll))) },
+        rightLabel = "Calendar glide",
+        rightValue = motion.calendarGlide,
+        onRightToggle = { onUpdate(config.copy(motion = motion.copy(calendarGlide = !motion.calendarGlide))) },
+        p = p
+    )
+    CompactToggleChip(
+        label = "Flash insert transaksi baru",
+        checked = motion.insertFlash,
+        p = p,
+        onClick = { onUpdate(config.copy(motion = motion.copy(insertFlash = !motion.insertFlash))) }
+    )
 }
 
 @Composable
