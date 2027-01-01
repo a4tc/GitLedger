@@ -11,6 +11,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gitledger.app.data.GitLedgerDatabase
 import com.gitledger.app.data.LedgerRepository
+import com.gitledger.app.data.SummaryWidgetConfigStore
 import com.gitledger.app.ui.GitLedgerApp
 import com.gitledger.app.ui.GitLedgerTheme
 import com.gitledger.app.ui.LedgerViewModel
@@ -23,8 +24,9 @@ class MainActivity : ComponentActivity() {
         val appResolver = applicationContext.contentResolver
         val db = GitLedgerDatabase.get(this)
         val repo = LedgerRepository(db.ledgerDao())
+        val widgetConfigStore = SummaryWidgetConfigStore(applicationContext)
         setContent {
-            val vm: LedgerViewModel = viewModel(factory = LedgerViewModelFactory(repo))
+            val vm: LedgerViewModel = viewModel(factory = LedgerViewModelFactory(repo, widgetConfigStore))
             val state by vm.state.collectAsStateWithLifecycle()
 
             val exportLauncher = rememberLauncherForActivityResult(

@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.gitledger.app.data.LedgerRepository
+import com.gitledger.app.data.SummaryWidgetConfigStore
 import com.gitledger.app.domain.CalendarMode
 import com.gitledger.app.domain.DayCell
 import com.gitledger.app.domain.Debt
@@ -18,6 +19,8 @@ import com.gitledger.app.domain.LedgerInvariants
 import com.gitledger.app.domain.LedgerResult
 import com.gitledger.app.domain.LedgerSnapshot
 import com.gitledger.app.domain.SnapshotDiff
+import com.gitledger.app.domain.SummaryWidgetConfig
+import com.gitledger.app.domain.SummaryWidgetConfigCodec
 import com.gitledger.app.domain.Transaction
 import com.gitledger.app.domain.TransactionKind
 import com.gitledger.app.domain.Vault
@@ -81,11 +84,15 @@ data class LedgerUiState(
     val debtSummaries: List<DebtSummary> = emptyList(),
     val paymentsByDebt: Map<String, List<DebtPayment>> = emptyMap(),
     val calendarWeeks: List<List<DayCell>> = emptyList(),
+    val summaryWidgetConfig: SummaryWidgetConfig = SummaryWidgetConfig.default(),
     val pendingImport: LedgerSnapshot? = null,
     val message: String? = null
 )
 
-class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
+class LedgerViewModel(
+    private val repo: LedgerRepository,
+    private val widgetConfigStore: SummaryWidgetConfigStore? = null
+) : ViewModel() {
 
     private val writeMutex = Mutex()
     private val initialLoad = CompletableDeferred<Unit>()
@@ -94,7 +101,11 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
     // Snapshot that failed validation: kept only for raw export / repair guidance.
     private var failedSnapshot: LedgerSnapshot? = null
     private var observeJob: kotlinx.coroutines.Job? = null
-    private val _state = MutableStateFlow(LedgerUiState())
+    private val _state = MutableStateFlow(
+        LedgerUiState(
+            summaryWidgetConfig = widgetConfigStore?.load() ?: SummaryWidgetConfig.default()
+        )
+    )
     val state: StateFlow<LedgerUiState> = _state.asStateFlow()
 
     init { startObserving() }
@@ -294,6 +305,31 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
     }
     fun clearMessage() = _state.update { it.copy(message = null) }
     fun reportError(text: String) = _state.update { it.copy(message = text) }
+
+    fun updateSummaryWidgetConfig(config: SummaryWidgetConfig) {
+        val sanitized = config.sanitized()
+        widgetConfigStore?.save(sanitized)
+        _state.update { it.copy(summaryWidgetConfig = sanitized) }
+    }
+
+    fun resetSummaryWidgetConfig() {
+        val defaults = widgetConfigStore?.reset() ?: SummaryWidgetConfig.resetToDefault()
+        _state.update { it.copy(summaryWidgetConfig = defaults) }
+    }
+
+    fun importSummaryWidgetConfigJson(raw: String): Boolean {
+        return when (val decoded = SummaryWidgetConfigCodec.decode(raw)) {
+            is LedgerResult.Ok -> {
+                updateSummaryWidgetConfig(decoded.value)
+                _state.update { it.copy(message = "Spec JSON berhasil diterapkan") }
+                true
+            }
+            is LedgerResult.Err -> {
+                _state.update { it.copy(message = decoded.error.message) }
+                false
+            }
+        }
+    }
 
     fun addVault(name: String, kind: VaultKind, openingBalance: Long) {
         val v = Vault(UUID.randomUUID().toString(), name.trim(), kind, openingBalance)
@@ -557,9 +593,12 @@ class LedgerViewModel(private val repo: LedgerRepository) : ViewModel() {
     }
 }
 
-class LedgerViewModelFactory(private val repo: LedgerRepository) : ViewModelProvider.Factory {
+class LedgerViewModelFactory(
+    private val repo: LedgerRepository,
+    private val widgetConfigStore: SummaryWidgetConfigStore? = null
+) : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         @Suppress("UNCHECKED_CAST")
-        return LedgerViewModel(repo) as T
+        return LedgerViewModel(repo, widgetConfigStore) as T
     }
 }

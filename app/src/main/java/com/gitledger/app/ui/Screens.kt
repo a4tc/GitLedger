@@ -113,30 +113,6 @@ private sealed class FeedEntry(val key: String, val sortDay: Long) {
 }
 
 @Composable
-private fun GitForkIcon(color: Color, size: Dp = 20.dp, strokeWidth: Dp = 1.6.dp) {
-    Canvas(modifier = Modifier.size(size)) {
-        val w = this.size.width
-        val h = this.size.height
-        val sw = strokeWidth.toPx()
-        val r = w * 0.11f
-        val leftX = w * 0.28f
-        val rightX = w * 0.72f
-        val topY = h * 0.22f
-        val botY = h * 0.78f
-        val midY = h * 0.50f
-
-        drawCircle(color = color, radius = r, center = Offset(leftX, topY), style = Stroke(sw))
-        drawCircle(color = color, radius = r, center = Offset(rightX, topY), style = Stroke(sw))
-        drawCircle(color = color, radius = r, center = Offset(w * 0.50f, botY), style = Stroke(sw))
-
-        drawLine(color = color, start = Offset(leftX, topY + r), end = Offset(leftX, midY), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(color = color, start = Offset(rightX, topY + r), end = Offset(rightX, midY), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(color = color, start = Offset(leftX, midY), end = Offset(rightX, midY), strokeWidth = sw, cap = StrokeCap.Round)
-        drawLine(color = color, start = Offset(w * 0.50f, midY), end = Offset(w * 0.50f, botY - r), strokeWidth = sw, cap = StrokeCap.Round)
-    }
-}
-
-@Composable
 private fun GitBranchGlyph(color: Color, size: Dp = 11.dp) {
     Canvas(modifier = Modifier.size(size)) {
         val w = this.size.width
@@ -323,7 +299,11 @@ fun GitLedgerApp(
                             onExportBackup = onExportBackup,
                             onImportBackup = onImportBackup,
                             onRequestDemo = { showConfirmDemo = true },
-                            onOpenDebts = vm::openDebts
+                            onOpenDebts = vm::openDebts,
+                            onUpdateWidgetConfig = vm::updateSummaryWidgetConfig,
+                            onResetWidgetConfig = vm::resetSummaryWidgetConfig,
+                            onImportWidgetSpec = vm::importSummaryWidgetConfigJson,
+                            onNotify = vm::reportError
                         )
                     }
                     }
@@ -515,7 +495,7 @@ private fun LeftRail(
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            GitForkIcon(color = p.textPrimary, size = 22.dp)
+            GitLedgerLogo(size = 22.dp, color = p.textPrimary, strokeWidth = 1.dp)
             Spacer(Modifier.height(6.dp))
             Text(
                 text = "Git",
@@ -958,7 +938,7 @@ private fun OverviewScreen(
 
         if (state.snapshot.vaults.isEmpty()) {
             item {
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(20.dp))
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -991,60 +971,26 @@ private fun OverviewScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(28.dp))
-            }
-        } else {
-            item {
-                Spacer(Modifier.height(120.dp))
+                Spacer(Modifier.height(16.dp))
             }
         }
 
         item {
-            val (pct, commits, _) = weeklyStats
-            val arrow = if (pct > 0.0) "↗" else if (pct < 0.0) "↘" else "→"
-            val pctText = String.format(java.util.Locale("id", "ID"), "%+.1f%%", pct)
-            val trendColor = when {
-                pct > 0.0 -> p.success
-                pct < 0.0 -> p.danger
-                else -> p.textMuted
-            }
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.End
-            ) {
-                Text(
-                    text = "$arrow $pctText",
-                    color = trendColor,
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Medium
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "vs minggu lalu",
-                    color = p.textMuted,
-                    fontSize = 10.sp
-                )
-                Spacer(Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .width(24.dp)
-                        .height(0.75.dp)
-                        .background(p.hairline)
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "$commits commit",
-                    color = p.textSecondary,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    text = "minggu ini",
-                    color = p.textMuted,
-                    fontSize = 10.sp
-                )
-            }
+            val (pct, commits, isPositiveOrFlat) = weeklyStats
+            SummaryWidgetSlot(
+                config = state.summaryWidgetConfig,
+                snapshot = state.snapshot,
+                transactions = baseTxs,
+                vaultBalances = state.vaultBalances,
+                weeklyMetrics = SummaryWeeklyMetrics(
+                    percentChange = pct,
+                    commitCount = commits,
+                    isPositiveOrFlat = isPositiveOrFlat
+                ),
+                todayEpochDay = today,
+                isSimulation = false,
+                modifier = Modifier.padding(top = 12.dp)
+            )
             Spacer(Modifier.height(24.dp))
             HorizontalDivider(thickness = 0.75.dp, color = p.hairline)
             Spacer(Modifier.height(16.dp))
@@ -1682,9 +1628,25 @@ private fun SettingsScreen(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onRequestDemo: () -> Unit,
-    onOpenDebts: () -> Unit
+    onOpenDebts: () -> Unit,
+    onUpdateWidgetConfig: (com.gitledger.app.domain.SummaryWidgetConfig) -> Unit,
+    onResetWidgetConfig: () -> Unit,
+    onImportWidgetSpec: (String) -> Boolean,
+    onNotify: (String) -> Unit
 ) {
     val p = LocalGitHubPalette.current
+    var showWidgetSettings by remember { mutableStateOf(false) }
+    if (showWidgetSettings) {
+        SummaryWidgetSettingsPanel(
+            state = state,
+            onBack = { showWidgetSettings = false },
+            onUpdateConfig = onUpdateWidgetConfig,
+            onResetConfig = onResetWidgetConfig,
+            onImportSpec = onImportWidgetSpec,
+            onNotify = onNotify
+        )
+        return
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1718,6 +1680,14 @@ private fun SettingsScreen(
                 trailing = Formatters.rupiahSpaced(state.totalOwe),
                 trailingColor = if (state.totalOwe > 0) p.danger else p.textMuted,
                 onClick = onOpenDebts
+            )
+            HorizontalDivider(thickness = 0.75.dp, color = p.hairline)
+            SettingsRow(
+                title = "Tampilan Ringkasan",
+                meta = "${state.summaryWidgetConfig.activeWidget.label} · ${state.summaryWidgetConfig.layoutMode.label} · ${state.summaryWidgetConfig.heroMinHeight}dp",
+                trailing = "Atur →",
+                trailingColor = p.textPrimary,
+                onClick = { showWidgetSettings = true }
             )
             HorizontalDivider(thickness = 0.75.dp, color = p.hairline)
             SettingsRow(
