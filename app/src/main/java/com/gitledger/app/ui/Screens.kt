@@ -748,9 +748,9 @@ private fun OverviewScreen(
             )
         }
     }
-    var seenTxIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var seenTxIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var initializedTxIds by remember { mutableStateOf(false) }
-    var flashTxId by remember { mutableStateOf<Long?>(null) }
+    var flashTxId by remember { mutableStateOf<String?>(null) }
     val insertFlashAlpha = remember { Animatable(0f) }
     LaunchedEffect(state.snapshot.transactions, motionConfig.insertFlash, reducedMotion) {
         val currentIds = state.snapshot.transactions.map { it.id }.toSet()
