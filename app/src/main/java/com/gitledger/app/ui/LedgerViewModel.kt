@@ -498,6 +498,14 @@ class LedgerViewModel(
         mutate("Vault diaktifkan kembali") { LedgerEngine.unarchiveVault(it, vaultId) }
     }
 
+    fun updateVault(vaultId: String, name: String, kind: VaultKind, openingBalance: Long) {
+        mutate("Vault diubah") { LedgerEngine.updateVault(it, vaultId, name, kind, openingBalance) }
+    }
+
+    fun deleteVault(vaultId: String) {
+        mutate("Vault dihapus") { LedgerEngine.deleteVault(it, vaultId) }
+    }
+
     fun renameVault(vaultId: String, newName: String) {
         mutate("Nama vault diubah") { LedgerEngine.renameVault(it, vaultId, newName) }
     }

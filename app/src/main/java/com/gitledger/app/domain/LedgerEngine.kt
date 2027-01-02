@@ -36,6 +36,43 @@ object LedgerEngine {
         return checked(snapshot.copy(vaults = updated))
     }
 
+    /**
+     * Edit name, kind and opening balance of a vault. Every field is editable;
+     * the opening balance is a plain field, so history is re-derived on read.
+     */
+    fun updateVault(
+        snapshot: LedgerSnapshot,
+        vaultId: String,
+        name: String,
+        kind: VaultKind,
+        openingBalance: Long,
+    ): LedgerResult<LedgerSnapshot> {
+        val trimmed = name.trim()
+        if (trimmed.isBlank()) return LedgerResult.Err(ValidationError("Vault name cannot be blank"))
+        if (openingBalance < 0L) return LedgerResult.Err(ValidationError("Opening balance cannot be negative"))
+        if (snapshot.vaults.none { it.id == vaultId }) return LedgerResult.Err(ValidationError("Vault not found"))
+        val updated = snapshot.vaults.map {
+            if (it.id == vaultId) it.copy(name = trimmed, kind = kind, openingBalance = openingBalance) else it
+        }
+        return checked(snapshot.copy(vaults = updated))
+    }
+
+    /**
+     * Delete a vault only when nothing references it. A vault with any
+     * transaction, transfer leg, debt link or payment must be archived instead,
+     * otherwise history would point at a missing vault.
+     */
+    fun deleteVault(snapshot: LedgerSnapshot, vaultId: String): LedgerResult<LedgerSnapshot> {
+        if (snapshot.vaults.none { it.id == vaultId }) return LedgerResult.Err(ValidationError("Vault not found"))
+        val referenced = snapshot.transactions.any { it.vaultId == vaultId || it.targetVaultId == vaultId } ||
+            snapshot.debts.any { it.linkedVaultId == vaultId } ||
+            snapshot.payments.any { it.vaultId == vaultId }
+        if (referenced) {
+            return LedgerResult.Err(ValidationError("Vault still has history; archive it instead"))
+        }
+        return checked(snapshot.copy(vaults = snapshot.vaults.filterNot { it.id == vaultId }))
+    }
+
     fun renameVault(snapshot: LedgerSnapshot, vaultId: String, newName: String): LedgerResult<LedgerSnapshot> {
         val trimmed = newName.trim()
         if (trimmed.isBlank()) return LedgerResult.Err(ValidationError("Vault name cannot be blank"))

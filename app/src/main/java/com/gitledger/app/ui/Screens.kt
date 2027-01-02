@@ -48,6 +48,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.SwapVert
@@ -166,6 +167,9 @@ fun GitLedgerApp(
     var confirmDeleteDebtId by remember { mutableStateOf<String?>(null) }
     var confirmArchiveVaultId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteTxId by remember { mutableStateOf<String?>(null) }
+    var editingTx by remember { mutableStateOf<Transaction?>(null) }
+    var editingVaultId by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteVaultId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -291,13 +295,16 @@ fun GitLedgerApp(
                             onOpenAddDebt = { showAddDebt = true },
                             onPayDebt = { payingDebtId = it.debt.id },
                             onRequestDeleteTx = { confirmDeleteTxId = it.id },
+                            onRequestEditTx = { editingTx = it },
                             onRequestDeleteDebt = { confirmDeleteDebtId = it.debt.id }
                         )
                         AppTab.VAULTS -> VaultsScreen(
                             state = state,
                             vm = vm,
                             onOpenAddVault = { showAddVault = true },
-                            onRequestArchive = { confirmArchiveVaultId = it.id }
+                            onRequestArchive = { confirmArchiveVaultId = it.id },
+                            onRequestEdit = { editingVaultId = it.id },
+                            onRequestDelete = { confirmDeleteVaultId = it.id }
                         )
                         AppTab.SETTINGS -> SettingsScreen(
                             state = state,
@@ -368,6 +375,23 @@ fun GitLedgerApp(
         }
     }
 
+    editingTx?.let { tx ->
+        AddTransactionDialog(state = state, editing = tx, onDismiss = { editingTx = null }) { kind, amt, day, vId, tId, cat, note ->
+            vm.editTransaction(
+                tx.copy(
+                    kind = kind,
+                    amount = amt,
+                    dateEpochDay = day,
+                    vaultId = vId,
+                    targetVaultId = if (kind == TransactionKind.TRANSFER) tId else null,
+                    category = cat.trim().ifBlank { kind.name },
+                    note = note.trim()
+                )
+            )
+            editingTx = null
+        }
+    }
+
     if (showAddDebt) {
         AddDebtDialog(state = state, onDismiss = { showAddDebt = false }) { dir, cp, principal, due, note, vaultId ->
             vm.addDebt(dir, cp, principal, LocalDate.now().toEpochDay(), due, note, vaultId)
@@ -401,6 +425,36 @@ fun GitLedgerApp(
                 onConfirm = {
                     vm.deleteDebt(live.debt.id)
                     confirmDeleteDebtId = null
+                }
+            )
+        }
+    }
+
+    editingVaultId?.let { id ->
+        val live = state.snapshot.vaults.find { it.id == id }
+        if (live == null) {
+            editingVaultId = null
+        } else {
+            AddVaultDialog(initial = live, onDismiss = { editingVaultId = null }) { name, kind, balance ->
+                vm.updateVault(live.id, name, kind, balance)
+                editingVaultId = null
+            }
+        }
+    }
+
+    confirmDeleteVaultId?.let { id ->
+        val live = state.snapshot.vaults.find { it.id == id }
+        if (live == null) {
+            confirmDeleteVaultId = null
+        } else {
+            ConfirmDialog(
+                title = "Hapus ${live.name}?",
+                body = "Vault hanya bisa dihapus jika belum punya transaksi atau hutang. Kalau sudah ada riwayat, arsipkan saja.",
+                confirmLabel = "Hapus",
+                onDismiss = { confirmDeleteVaultId = null },
+                onConfirm = {
+                    vm.deleteVault(live.id)
+                    confirmDeleteVaultId = null
                 }
             )
         }
@@ -1298,6 +1352,7 @@ private fun TransactionsScreen(
     onOpenAddDebt: () -> Unit,
     onPayDebt: (DebtSummary) -> Unit,
     onRequestDeleteTx: (Transaction) -> Unit,
+    onRequestEditTx: (Transaction) -> Unit,
     onRequestDeleteDebt: (DebtSummary) -> Unit
 ) {
     val p = LocalGitHubPalette.current
@@ -1551,6 +1606,17 @@ private fun TransactionsScreen(
                             }
                             if (tx.linkedDebtId == null && tx.linkedPaymentId == null) {
                                 IconButton(
+                                    onClick = { onRequestEditTx(tx) },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "Ubah transaksi",
+                                        tint = p.textDim,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                IconButton(
                                     onClick = { onRequestDeleteTx(tx) },
                                     modifier = Modifier.size(32.dp)
                                 ) {
@@ -1576,7 +1642,9 @@ private fun VaultsScreen(
     state: LedgerUiState,
     vm: LedgerViewModel,
     onOpenAddVault: () -> Unit,
-    onRequestArchive: (Vault) -> Unit
+    onRequestArchive: (Vault) -> Unit,
+    onRequestEdit: (Vault) -> Unit,
+    onRequestDelete: (Vault) -> Unit
 ) {
     val p = LocalGitHubPalette.current
     LazyColumn(
@@ -1670,6 +1738,21 @@ private fun VaultsScreen(
                                 color = p.success,
                                 fontSize = 10.sp,
                                 modifier = Modifier.clickable { vm.unarchiveVault(v.id) }.padding(vertical = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Ubah",
+                                color = p.textMuted,
+                                fontSize = 10.sp,
+                                modifier = Modifier.clickable { onRequestEdit(v) }.padding(vertical = 2.dp)
+                            )
+                            Text(
+                                text = "Hapus",
+                                color = p.danger,
+                                fontSize = 10.sp,
+                                modifier = Modifier.clickable { onRequestDelete(v) }.padding(vertical = 2.dp)
                             )
                         }
                     }
@@ -1947,11 +2030,15 @@ private fun VaultChip(label: String, selected: Boolean, p: GitHubPalette, onClic
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AddVaultDialog(onDismiss: () -> Unit, onSave: (String, VaultKind, Long) -> Unit) {
+private fun AddVaultDialog(
+    initial: Vault? = null,
+    onDismiss: () -> Unit,
+    onSave: (String, VaultKind, Long) -> Unit
+) {
     val p = LocalGitHubPalette.current
-    var name by remember { mutableStateOf("") }
-    var balanceText by remember { mutableStateOf("0") }
-    var kind by remember { mutableStateOf(VaultKind.BANK) }
+    var name by remember { mutableStateOf(initial?.name ?: "") }
+    var balanceText by remember { mutableStateOf(initial?.openingBalance?.toString() ?: "0") }
+    var kind by remember { mutableStateOf(initial?.kind ?: VaultKind.BANK) }
     val parsedBalance = if (balanceText.isEmpty()) 0L else balanceText.toLongOrNull()
     val valid = name.trim().isNotEmpty() && parsedBalance != null
     var submitted by remember { mutableStateOf(false) }
@@ -1961,7 +2048,13 @@ private fun AddVaultDialog(onDismiss: () -> Unit, onSave: (String, VaultKind, Lo
         titleContentColor = p.textPrimary,
         textContentColor = p.textMuted,
         shape = RoundedCornerShape(10.dp),
-        title = { Text("Tambah vault", fontSize = 15.sp, fontWeight = FontWeight.Medium) },
+        title = {
+            Text(
+                if (initial == null) "Tambah vault" else "Ubah vault",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -2012,17 +2105,23 @@ private fun AddVaultDialog(onDismiss: () -> Unit, onSave: (String, VaultKind, Lo
 @Composable
 private fun AddTransactionDialog(
     state: LedgerUiState,
+    editing: Transaction? = null,
     onDismiss: () -> Unit,
     onSave: (TransactionKind, Long, Long, String, String?, String, String) -> Unit
 ) {
     val p = LocalGitHubPalette.current
-    val activeVaults = remember(state.snapshot.vaults) { state.snapshot.vaults.filter { !it.archived } }
-    var kind by remember { mutableStateOf(TransactionKind.EXPENSE) }
-    var amountText by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
-    var sourceId by remember { mutableStateOf(activeVaults.firstOrNull()?.id ?: "") }
-    var targetId by remember { mutableStateOf(activeVaults.getOrNull(1)?.id ?: "") }
+    // The original vault stays selectable when editing, even if archived; engine allows correcting it.
+    val activeVaults = remember(state.snapshot.vaults, editing) {
+        state.snapshot.vaults.filter {
+            !it.archived || it.id == editing?.vaultId || it.id == editing?.targetVaultId
+        }
+    }
+    var kind by remember { mutableStateOf(editing?.kind ?: TransactionKind.EXPENSE) }
+    var amountText by remember { mutableStateOf(editing?.amount?.toString() ?: "") }
+    var category by remember { mutableStateOf(editing?.category ?: "") }
+    var note by remember { mutableStateOf(editing?.note ?: "") }
+    var sourceId by remember { mutableStateOf(editing?.vaultId ?: activeVaults.firstOrNull()?.id ?: "") }
+    var targetId by remember { mutableStateOf(editing?.targetVaultId ?: activeVaults.getOrNull(1)?.id ?: "") }
     var submitted by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeVaults) {
@@ -2042,7 +2141,13 @@ private fun AddTransactionDialog(
         titleContentColor = p.textPrimary,
         textContentColor = p.textMuted,
         shape = RoundedCornerShape(10.dp),
-        title = { Text("Catat transaksi", fontSize = 15.sp, fontWeight = FontWeight.Medium) },
+        title = {
+            Text(
+                if (editing == null) "Catat transaksi" else "Ubah transaksi",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -2124,7 +2229,7 @@ private fun AddTransactionDialog(
                     onSave(
                         kind,
                         amount,
-                        state.selectedDay,
+                        editing?.dateEpochDay ?: state.selectedDay,
                         sourceId,
                         if (kind == TransactionKind.TRANSFER) targetId else null,
                         category,
